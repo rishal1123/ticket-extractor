@@ -76,7 +76,9 @@ async def ticket_format_page(request: Request, ticket_id: int, relocation: Optio
         meta = {"ticket_id": ticket.ticket_id, "portal": ticket.portal,
                 "customer_name": ticket.customer_name or "",
                 "znuny_ticket_id": ticket.znuny_ticket_id if ticket.in_znuny else None,
-                "znuny_url": ticket.znuny_url if ticket.in_znuny else None}
+                "znuny_url": ticket.znuny_url if ticket.in_znuny else None,
+                "address": ticket.address or "",
+                "ont_exists": db.get_ont_status(ticket_id)["ont_exists"]}
     # What "Create in Znuny" would send, computed from the same formatted
     # result shown on the page (no extra network) -- the create endpoint
     # re-runs these rules server-side before anything is sent.

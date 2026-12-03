@@ -476,6 +476,33 @@ async def check_ticket_znuny(ticket_id: int, db: Database = Depends(get_db)):
     return JSONResponse(content=result)
 
 
+@router.post("/tickets/{ticket_id}/check-ont")
+@handle_errors("check ONT in SMX")
+async def check_ticket_ont(ticket_id: int, db: Database = Depends(get_db)):
+    """Check right now whether this ticket's ONT exists in SMX (via NocBot),
+    on its own -- the same check the scheduler batches and "Check Znuny"
+    bundles. Saves the result like they do."""
+    from starlette.concurrency import run_in_threadpool
+
+    ticket = db.get_ticket_by_id(ticket_id)
+    if not ticket:
+        raise HTTPException(status_code=404, detail="Ticket not found")
+    service = NocBotService(db)
+    if not service.enabled:
+        return JSONResponse(content={"success": False, "ont_exists": None,
+                                     "message": "NocBot isn't configured (Admin → Config → NocBot API)."})
+    if not (ticket.address or "").strip():
+        return JSONResponse(content={"success": False, "ont_exists": None,
+                                     "message": "This ticket has no address to look up."})
+    exists = await run_in_threadpool(service.check_ticket, ticket)
+    status = db.get_ont_status(ticket_id)
+    message = ("ONT confirmed in SMX." if exists is True
+               else "ONT not found in SMX." if exists is False
+               else "Check inconclusive: NocBot couldn't be reached or didn't accept the address.")
+    return JSONResponse(content={"success": exists is not None, "address": ticket.address,
+                                 "message": message, **status, "ont_exists": exists})
+
+
 @router.post("/tickets/{ticket_id}/sync-znuny")
 @handle_errors("sync Znuny")
 async def sync_ticket_znuny(ticket_id: int):

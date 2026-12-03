@@ -431,6 +431,7 @@ HTTP route handlers with dependency injection:
 | `/api/tickets` | GET | List tickets (filters: portal, status, staff, dates, search) |
 | `/api/tickets/{id}` | GET | Single ticket details |
 | `/api/tickets/{id}/check-znuny` | POST | Check if ticket exists in Znuny |
+| `/api/tickets/{id}/check-ont` | POST | Look up the ticket's address in SMX via NocBot now and save the result (the "Check" button by "ONT in SMX" in the ticket modal, and "ONT in SMX" on the format page) |
 | `/api/tickets/{id}/sync-znuny` | POST | Fetch Znuny details for ticket |
 | `/api/tickets/{id}/create-in-znuny` | POST | Create the Znuny ticket from the formatted block (admin: `admin_session` cookie or `X-Admin-Password` header; `?relocation=` same as the format page). 409 + `message` when a rule refuses |
 | `/api/tickets/{id}/znuny-articles` | GET | Get Znuny articles |
@@ -571,7 +572,7 @@ operating_hours_enabled, operating_hours_start, operating_hours_end
 
 **Credential guard:** Extractions are skipped if no portal credentials exist in the database yet.
 
-**Current version:** `APP_VERSION = "1.16.0"` in `config.py`
+**Current version:** `APP_VERSION = "1.18.0"` in `config.py`
 
 ### Create in Znuny (formatted-ticket page)
 
@@ -1082,7 +1083,7 @@ When ISP tickets disappear from the portal but weren't found in Znuny open ticke
 
 ## Static File Versioning
 
-- `APP_VERSION` is defined in `config.py` (currently `"1.16.0"`)
+- `APP_VERSION` is defined in `config.py` (currently `"1.18.0"`)
 - Templates use `?v={{ app_version }}` query strings on static file URLs
 - Global `fetch()` override in `common.js` adds `cache: 'no-store'` to all local API calls
 - When you update static files, increment `APP_VERSION` to bust browser cache

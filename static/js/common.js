@@ -389,10 +389,12 @@ async function showTicketDetail(ticketId, callbacks = {}) {
                         <div class="col-6">
                             <div class="info-card">
                                 <div class="label">ONT in SMX</div>
-                                <div class="value" title="${ticket.ont_checked_at ? 'Last checked ' + formatRelativeTime(ticket.ont_checked_at) : 'Never checked'}">
-                                    ${ticket.ont_exists === true ? '<span class="badge bg-success">Confirmed</span>'
-                                        : ticket.ont_exists === false ? '<span class="badge bg-danger">Not found</span>'
-                                        : '<span class="badge bg-secondary">Not checked</span>'}
+                                <div class="value d-flex align-items-center gap-2 flex-wrap">
+                                    <span id="ontStatusBadge" title="${ticket.ont_checked_at ? 'Last checked ' + formatRelativeTime(ticket.ont_checked_at) : 'Never checked'}">${ontStatusBadge(ticket.ont_exists)}</span>
+                                    <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2" id="checkOntBtn"
+                                            ${ticket.address ? '' : 'disabled'} title="${ticket.address ? 'Look up ' + escapeHtml(ticket.address) + ' in SMX now (via NocBot)' : 'No address to look up'}">
+                                        <i class="bi bi-router"></i> Check
+                                    </button>
                                 </div>
                             </div>
                         </div>
@@ -463,6 +465,7 @@ async function showTicketDetail(ticketId, callbacks = {}) {
         `;
 
         document.getElementById('checkZnunyBtn').onclick = () => checkZnuny(ticketId, callbacks);
+        document.getElementById('checkOntBtn').onclick = () => checkOntInSmx(ticketId, callbacks);
         document.getElementById('syncZnunyBtn').onclick = () => syncZnunyData(ticketId, callbacks);
 
         // Format Ticket button: only for ISP tickets not yet in Znuny — opens the
@@ -487,6 +490,43 @@ async function showTicketDetail(ticketId, callbacks = {}) {
         console.error('Error loading ticket detail:', error);
     } finally {
         showLoading(false);
+    }
+}
+
+function ontStatusBadge(exists) {
+    return exists === true ? '<span class="badge bg-success">Confirmed</span>'
+        : exists === false ? '<span class="badge bg-danger">Not found</span>'
+        : '<span class="badge bg-secondary">Not checked</span>';
+}
+
+// Look up this ticket's ONT in SMX right now (via NocBot) and update the
+// badge in place; the result is saved server-side like the scheduled check.
+async function checkOntInSmx(ticketId, callbacks = {}) {
+    const btn = document.getElementById('checkOntBtn');
+    const badge = document.getElementById('ontStatusBadge');
+    const original = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Checking…';
+    try {
+        const response = await fetch(`/api/tickets/${ticketId}/check-ont`, { method: 'POST' });
+        const data = await response.json();
+        if (data.ont_exists === true || data.ont_exists === false) {
+            badge.innerHTML = ontStatusBadge(data.ont_exists);
+            badge.title = 'Last checked just now';
+        } else {
+            badge.innerHTML = '<span class="badge bg-warning text-dark">Inconclusive</span>';
+            badge.title = data.message || data.detail || 'Check failed';
+        }
+        if (data.ont_exists === undefined || data.ont_exists === null) {
+            alert(data.message || data.detail || 'ONT check failed.');
+        }
+        if (callbacks.onUpdate) callbacks.onUpdate();
+    } catch (error) {
+        console.error('Error checking ONT:', error);
+        alert('Error checking ONT in SMX');
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = original;
     }
 }
 

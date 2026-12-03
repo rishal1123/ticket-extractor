@@ -59,6 +59,17 @@
                     <i class="bi bi-box-arrow-right me-1"></i>Convert to Relocation
                 </a>
             {% endif %}
+            {% if meta.portal %}
+            <button class="btn btn-outline-primary btn-sm" id="checkOntBtn" {% if not meta.address %}disabled{% endif %}
+                    title="{% if meta.address %}Look up {{ meta.address }} in SMX now (via NocBot){% else %}No address to look up{% endif %}">
+                <i class="bi bi-router me-1"></i>ONT in SMX
+                <span id="ontStatusBadge">
+                    {%- if meta.ont_exists == true %} <span class="badge bg-success">Confirmed</span>
+                    {%- elif meta.ont_exists == false %} <span class="badge bg-danger">Not found</span>
+                    {%- endif %}
+                </span>
+            </button>
+            {% endif %}
             <button class="btn btn-success btn-sm" id="copyBtn" {% if not result.ok %}disabled{% endif %}>
                 <i class="bi bi-clipboard me-1"></i>Copy
             </button>
@@ -75,6 +86,7 @@
             {% endif %}
         </div>
     </div>
+    <div id="ontResult"></div>
     <div id="createResult"></div>
     {% if plan and plan.missing_fields %}
         <div class="alert alert-warning py-2" id="missingFieldsWarning" role="alert">
@@ -189,6 +201,32 @@
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
 <script>
+(function checkOntInSmx() {
+    const btn = document.getElementById('checkOntBtn');
+    if (!btn) return;
+    const badge = document.getElementById('ontStatusBadge');
+    const box = document.getElementById('ontResult');
+    btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        badge.innerHTML = ' <span class="spinner-border spinner-border-sm"></span>';
+        let data = {};
+        try {
+            const res = await fetch('/api/tickets/{{ db_id }}/check-ont', { method: 'POST', cache: 'no-store' });
+            data = await res.json().catch(() => ({}));
+        } catch (e) {
+            data = { message: 'Could not reach the server: ' + e.message };
+        }
+        btn.disabled = false;
+        const found = data.ont_exists;
+        badge.innerHTML = found === true ? ' <span class="badge bg-success">Confirmed</span>'
+            : found === false ? ' <span class="badge bg-danger">Not found</span>'
+            : ' <span class="badge bg-warning text-dark">Inconclusive</span>';
+        box.className = 'alert py-2 ' + (found === true ? 'alert-success' : found === false ? 'alert-danger' : 'alert-warning');
+        box.textContent = (data.message || data.detail || 'ONT check failed.')
+            + (data.address ? ` (looked up: ${data.address})` : '');
+    });
+})();
+
 (function createInZnuny() {
     const confirmBtn = document.getElementById('confirmCreateBtn');
     const pwd = document.getElementById('adminPassword');
