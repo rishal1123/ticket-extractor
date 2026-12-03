@@ -12,6 +12,7 @@ import os
 from config import Config, APP_VERSION
 from database import Database
 from utils.ticket_formatter import format_ticket_dump, manual_from_ticket
+from services.znuny_create_service import build_plan
 
 router = APIRouter()
 
@@ -72,10 +73,22 @@ async def ticket_format_page(request: Request, ticket_id: int, relocation: Optio
             relocation=relocation, ticket_type=ticket.ticket_type
         )
         meta = {"ticket_id": ticket.ticket_id, "portal": ticket.portal,
-                "customer_name": ticket.customer_name or ""}
+                "customer_name": ticket.customer_name or "",
+                "znuny_ticket_id": ticket.znuny_ticket_id if ticket.in_znuny else None,
+                "znuny_url": ticket.znuny_url if ticket.in_znuny else None}
+    # What "Create in Znuny" would send, computed from the same formatted
+    # result shown on the page (no extra network) -- the create endpoint
+    # re-runs these rules server-side before anything is sent.
+    plan = build_plan(ticket, result) if ticket else None
+    # Same fallback as ZnunyClient.create_credentials(): the dedicated
+    # creation account when both fields are set, else the sync account.
+    create_as = (Config.get_znuny_create_username()
+                 if Config.get_znuny_create_username() and Config.get_znuny_create_password()
+                 else Config.get_znuny_username())
     return templates.TemplateResponse(
         "ticket_format.html",
-        {"request": request, "result": result, "meta": meta, "db_id": ticket_id}
+        {"request": request, "result": result, "meta": meta, "db_id": ticket_id,
+         "plan": plan, "relocation_param": relocation, "create_as": create_as}
     )
 
 

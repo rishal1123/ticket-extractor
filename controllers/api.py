@@ -485,6 +485,32 @@ async def sync_ticket_znuny(ticket_id: int):
     return JSONResponse(content=result)
 
 
+@router.post("/tickets/{ticket_id}/create-in-znuny")
+@handle_errors("create Znuny ticket")
+async def create_ticket_in_znuny(
+    ticket_id: int,
+    relocation: Optional[bool] = Query(
+        default=None,
+        description="Same as the format page's ?relocation=: omit to auto-decide, "
+                    "true/false to force the Relocation/New Service template."),
+    x_admin_password: str = Header(default=""),
+    db: Database = Depends(get_db),
+):
+    """Create the Znuny ticket for an ISP ticket from its formatted block
+    (admin only). Every creation rule is re-applied server-side -- see
+    services/znuny_create_service.py."""
+    from starlette.concurrency import run_in_threadpool
+    from services.znuny_create_service import ZnunyCreateService, CreateBlocked
+
+    if x_admin_password != db.get_setting("admin_password", "admin123"):
+        raise HTTPException(status_code=403, detail="Invalid admin password")
+    try:
+        created = await run_in_threadpool(ZnunyCreateService(db).create, ticket_id, relocation)
+    except CreateBlocked as e:
+        return JSONResponse(status_code=409, content={"success": False, "message": str(e)})
+    return JSONResponse(content={"success": True, **created})
+
+
 @router.get("/tickets/{ticket_id}/znuny-articles")
 @handle_errors("get Znuny articles")
 async def get_ticket_znuny_articles(ticket_id: int, db: Database = Depends(get_db)):

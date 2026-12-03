@@ -62,10 +62,15 @@ class TicketModel:
         relocation: Optional[bool] = None,
         ticket_type: Optional[str] = None,
         nocbot=None,
+        verify_address: bool = True,
     ) -> FormatResult:
         """``relocation``: None auto-decides (see below); True/False forces the
         New Service/Relocation template regardless of ``ticket_type``, e.g. the
         formatter page's manual "Convert to Relocation" / "New Service" toggle.
+
+        ``verify_address=False`` skips only the Znuny CustomerID address check;
+        the account check (possible relocation) still runs when ``znuny`` is
+        given. Defaults on so the standalone formatter tool is unchanged.
         """
         raw = (raw or "").strip()
         manual = manual or {}
@@ -148,7 +153,7 @@ class TicketModel:
         #   * if the account already has a ticket, flag a possible relocation.
         if znuny is not None:
             address_id = (fmt.address_id_for_validation(raw) or "").strip()
-            if address_id:
+            if address_id and verify_address:
                 result = znuny.verify_address(address_id)
                 msg = None
                 if result is False:

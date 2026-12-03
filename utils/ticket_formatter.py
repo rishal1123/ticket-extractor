@@ -24,20 +24,10 @@ _PORTAL_KEYWORD = {
 }
 
 
-def _load_address_rules() -> Optional[dict]:
-    """Load the formatter's admin-editable address/atoll validation rules."""
-    try:
-        from formatter.services import rules_store
-        return rules_store.load()
-    except Exception as e:  # pragma: no cover
-        logger.warning(f"Could not load address rules: {e}")
-        return None
-
-
 def _get_znuny():
-    """Return a Znuny client for the formatter's cross-checks (verify_address /
-    account_exists), or None when Znuny isn't configured. Reuses the app's own
-    ZnunyClient against the same instance."""
+    """Return a Znuny client for the formatter's possible-relocation check
+    (account_exists), or None when Znuny isn't configured. Reuses the app's
+    own ZnunyClient against the same instance."""
     try:
         from config import Config
         if Config.get_znuny_url() and Config.get_znuny_username() and Config.get_znuny_password():
@@ -161,13 +151,17 @@ def format_ticket_dump(raw_dump: Optional[str], portal: str, manual: Optional[di
     keyword = _PORTAL_KEYWORD.get((portal or "").lower(), portal or "")
     raw = f"{keyword}\n{raw_dump}"
 
-    # Apply the same verifications the standalone formatter does:
-    #  - address/atoll format rules (pure, admin-configurable JSON)
-    #  - Znuny cross-checks (address exists as CustomerID; account relocation)
+    # Unlike the standalone formatter, this app does NOT run the atoll/street-
+    # zone format rules or the Znuny "address exists as CustomerID" check --
+    # removed on request: their warnings ("Atoll "K." is not valid", "Street/
+    # zone ... is not recognized", "Address "-" not found in Znuny") were noise
+    # on real portal data. Only the Znuny account check (possible relocation,
+    # drives "Convert to Relocation") remains.
     result = TicketModel().build(
         raw, manual or {},
-        address_rules=_load_address_rules(),
+        address_rules=None,
         znuny=_get_znuny() if verify_with_znuny else None,
+        verify_address=False,
         relocation=relocation,
         ticket_type=ticket_type,
         nocbot=_get_nocbot(),

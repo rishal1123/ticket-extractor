@@ -62,8 +62,27 @@
             <button class="btn btn-success btn-sm" id="copyBtn" {% if not result.ok %}disabled{% endif %}>
                 <i class="bi bi-clipboard me-1"></i>Copy
             </button>
+            {% if meta.znuny_ticket_id %}
+                <a class="btn btn-outline-primary btn-sm" id="znunyLink"
+                   {% if meta.znuny_url %}href="{{ meta.znuny_url }}" target="_blank" rel="noopener noreferrer"{% endif %}>
+                    <i class="bi bi-check2-circle me-1"></i>In Znuny #{{ meta.znuny_ticket_id }}
+                </a>
+            {% elif plan %}
+                <button class="btn btn-primary btn-sm" id="createZnunyBtn" data-bs-toggle="modal" data-bs-target="#createZnunyModal"
+                        {% if plan.missing_fields %}disabled title="Missing required fields: {{ plan.missing_fields|join(', ') }}"{% endif %}>
+                    <i class="bi bi-send-plus me-1"></i>Create in Znuny
+                </button>
+            {% endif %}
         </div>
     </div>
+    <div id="createResult"></div>
+    {% if plan and plan.missing_fields %}
+        <div class="alert alert-warning py-2" id="missingFieldsWarning" role="alert">
+            <i class="bi bi-exclamation-triangle me-1"></i><strong>Missing required fields:</strong>
+            {{ plan.missing_fields|join(', ') }}.
+            {% if not meta.znuny_ticket_id %}A Znuny ticket can't be created until these are present.{% endif %}
+        </div>
+    {% endif %}
     {% if result.relocation_possible and not result.relocation %}
         <div class="alert alert-warning py-2">
             <i class="bi bi-signpost-split me-1"></i>This account already exists in Znuny — this may be a
@@ -89,6 +108,117 @@
         <div id="htmlBlock" style="display:none">{{ result.html|safe }}</div>
     {% endif %}
 </div>
+
+{% if plan and not meta.znuny_ticket_id %}
+<div class="modal fade" id="createZnunyModal" tabindex="-1" aria-labelledby="createZnunyTitle" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="createZnunyTitle"><i class="bi bi-send-plus me-2"></i>Create in Znuny</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                {% for b in plan.blockers %}
+                <div class="alert alert-danger py-2"><i class="bi bi-x-octagon me-1"></i>{{ b }}</div>
+                {% endfor %}
+                {% for n in plan.notes %}
+                <div class="alert alert-info py-2"><i class="bi bi-info-circle me-1"></i>{{ n }}</div>
+                {% endfor %}
+                {% if plan.ticket %}
+                <table class="table table-sm mb-3">
+                    <tbody>
+                        <tr><th class="w-25">Type</th><td>
+                            {{ plan.ticket.Type }}
+                            {% if plan.relocation %}<span class="badge bg-warning text-dark ms-1">Relocation</span>{% endif %}
+                        </td></tr>
+                        <tr><th>Queue</th><td>{{ plan.ticket.Queue or '—' }}</td></tr>
+                        <tr><th>Customer user</th><td>{{ plan.ticket.CustomerUser or '—' }}</td></tr>
+                        <tr><th>Service / SLA</th><td>{{ plan.ticket.Service }} / {{ plan.ticket.SLA }}</td></tr>
+                        <tr><th>State / Priority</th><td>{{ plan.ticket.State }} / Regular</td></tr>
+                        <tr><th>ISPTicket field</th><td>{{ plan.dynamic_fields[0].Value }}</td></tr>
+                        <tr><th>Created as</th><td>{{ create_as or '— (no Znuny account configured)' }}</td></tr>
+                    </tbody>
+                </table>
+                <div class="small fw-semibold mb-1">Title</div>
+                <pre class="block mb-3">{{ plan.ticket.Title }}</pre>
+                <div class="small fw-semibold mb-1">Article (Phone, internal note)</div>
+                <pre class="block mb-3">{{ plan.article.Body }}</pre>
+                {% endif %}
+                {% if plan.can_create %}
+                <p class="small text-body-secondary mb-2">
+                    Znuny is searched for an existing ticket with this ID first; if one exists it is linked instead of creating a duplicate.
+                </p>
+                <label for="adminPassword" class="form-label small fw-semibold">Admin password</label>
+                <input type="password" class="form-control" id="adminPassword" autocomplete="current-password">
+                <div class="text-danger small mt-2" id="createError" role="alert"></div>
+                {% endif %}
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="button" class="btn btn-primary" id="confirmCreateBtn" {% if not plan.can_create %}disabled{% endif %}>
+                    <i class="bi bi-send-plus me-1"></i>Create ticket
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endif %}
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+(function createInZnuny() {
+    const confirmBtn = document.getElementById('confirmCreateBtn');
+    const pwd = document.getElementById('adminPassword');
+    if (!confirmBtn || !pwd) return;
+    const errBox = document.getElementById('createError');
+    const relocation = {{ 'null' if relocation_param is none else ('true' if relocation_param else 'false') }};
+
+    document.getElementById('createZnunyModal')
+        .addEventListener('shown.bs.modal', () => pwd.focus());
+    pwd.addEventListener('keydown', e => { if (e.key === 'Enter') confirmBtn.click(); });
+
+    confirmBtn.addEventListener('click', async () => {
+        errBox.textContent = '';
+        if (!pwd.value) { errBox.textContent = 'Enter the admin password.'; return; }
+        confirmBtn.disabled = true;
+        confirmBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Creating…';
+        const qs = relocation === null ? '' : `?relocation=${relocation}`;
+        let data = {};
+        let res;
+        try {
+            res = await fetch(`/api/tickets/{{ db_id }}/create-in-znuny${qs}`, {
+                method: 'POST', headers: { 'X-Admin-Password': pwd.value }, cache: 'no-store'
+            });
+            data = await res.json().catch(() => ({}));
+        } catch (e) {
+            data = { message: 'Could not reach the server: ' + e.message };
+        }
+        confirmBtn.innerHTML = '<i class="bi bi-send-plus me-1"></i>Create ticket';
+        if (res && res.ok && data.success) {
+            bootstrap.Modal.getInstance(document.getElementById('createZnunyModal')).hide();
+            const box = document.getElementById('createResult');
+            const link = document.createElement('a');
+            link.href = data.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
+            link.textContent = `#${data.ticket_number}`;
+            box.className = 'alert alert-success py-2';
+            box.append('Created Znuny ticket ', link, ` (${data.type}).`);
+            document.getElementById('createZnunyBtn')?.remove();
+            return;
+        }
+        if (res && res.status === 403) {
+            errBox.textContent = 'Wrong admin password.';
+            confirmBtn.disabled = false;
+            pwd.select();
+            return;
+        }
+        // Rule refusal (409) or Znuny error: show it. A duplicate found in
+        // Znuny gets linked server-side, so reload to show the link.
+        errBox.textContent = data.message || data.detail || `Request failed (${res ? res.status : 'network'}).`;
+        confirmBtn.disabled = res && res.status === 409 && /linked/.test(data.message || '');
+        if (confirmBtn.disabled) setTimeout(() => location.reload(), 2500);
+    });
+})();
+</script>
 
 <script>
 // Make any URL in the displayed block clickable (opens in a new tab). The copy

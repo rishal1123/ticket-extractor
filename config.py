@@ -84,6 +84,16 @@ class Config:
         return _get("ZNUNY_PASSWORD")
 
     @classmethod
+    def get_znuny_create_username(cls) -> str:
+        """Agent login used only for "Create in Znuny" (TicketCreate). Blank
+        means the main Znuny API account (get_znuny_username) is used."""
+        return _get("ZNUNY_CREATE_USERNAME")
+
+    @classmethod
+    def get_znuny_create_password(cls) -> str:
+        return _get("ZNUNY_CREATE_PASSWORD")
+
+    @classmethod
     def get_extraction_interval(cls) -> int:
         return int(_get("EXTRACTION_INTERVAL_MINUTES", "5"))
 

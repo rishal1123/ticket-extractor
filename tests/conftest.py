@@ -54,6 +54,10 @@ def isolated_db_path(monkeypatch):
         db_path = f.name
 
     monkeypatch.setattr(Config, "DATABASE_PATH", db_path)
+    # config.py's _load_db_config() (behind every Config.get_*() getter) reads
+    # $DATABASE_PATH, not Config.DATABASE_PATH -- without this, settings reads
+    # in tests still hit the real local tickets.db.
+    monkeypatch.setenv("DATABASE_PATH", db_path)
     Database(db_path)  # create schema up front
 
     yield db_path

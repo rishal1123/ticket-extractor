@@ -223,6 +223,18 @@ def _parse_from_name(from_str: str) -> str:
     return from_str.strip().strip('"')
 
 
+class ZnunyAPIError(Exception):
+    """A strict webservice call failed: unreachable, or an {"Error": ...} payload."""
+
+    def __init__(self, error_code: str, message: str):
+        self.error_code = error_code
+        super().__init__(f"{error_code}: {message}")
+
+
+class ZnunyCustomerNotFound(ZnunyAPIError):
+    """TicketCreate rejected the CustomerUser -- no such customer user in Znuny."""
+
+
 class ZnunyClient:
     """Client for searching/fetching Znuny tickets via the Generic Interface REST API."""
 
@@ -363,6 +375,90 @@ class ZnunyClient:
             ids = [ids]
         return [str(i) for i in ids]
 
+    def create_credentials(self) -> tuple[str, str]:
+        """(login, password) used for TicketCreate: the dedicated creation
+        account from Admin -> Config when both are set, else this client's own
+        (sync) account. Searches/reads always use the sync account."""
+        user = Config.get_znuny_create_username()
+        password = Config.get_znuny_create_password()
+        if user and password:
+            return user, password
+        return self.username, self.password
+
+    def _ws_post_strict(self, operation: str, body: dict, auth: dict = None) -> dict:
+        """POST to a webservice operation, raising ZnunyAPIError on a transport
+        failure or an {"Error": ...} payload. Unlike _ticket_search (which
+        logs and returns [] so the sync keeps going), callers of this need to
+        tell "nothing found" apart from "couldn't ask" -- the ticket-creation
+        duplicate check must not read a failed search as "no duplicate"."""
+        try:
+            resp = self._http().post(f"{self.ws_url}/{operation}", json={**(auth or self._auth()), **body})
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as e:
+            raise ZnunyAPIError(f"{operation}.Unreachable", str(e)) from e
+        if not isinstance(data, dict):
+            raise ZnunyAPIError(f"{operation}.BadResponse", f"unexpected response: {data!r}"[:300])
+        if data.get("Error"):
+            err = data["Error"]
+            code = err.get("ErrorCode", f"{operation}.Error")
+            message = err.get("ErrorMessage", "")
+            if code.endswith(".InvalidParameter") and "CustomerUser" in message:
+                raise ZnunyCustomerNotFound(code, message)
+            raise ZnunyAPIError(code, message)
+        return data
+
+    def ticket_search_strict(self, **criteria) -> list[str]:
+        """TicketSearch that raises ZnunyAPIError instead of returning [] on failure."""
+        ids = self._ws_post_strict("TicketSearch", criteria).get("TicketID")
+        if ids is None:
+            return []
+        if isinstance(ids, (str, int)):
+            ids = [ids]
+        return [str(i) for i in ids]
+
+    def find_existing_isp_tickets(self, search_term: str, account: str = None) -> list[dict]:
+        """Every Znuny ticket (any state) whose title carries this ISP ticket id
+        as a whole token -- by title search, plus an account-number fulltext
+        search filtered to the same id (titles are free text, so either path
+        alone can miss one). Raises ZnunyAPIError if Znuny can't be searched."""
+        ids = set(self.ticket_search_strict(Title=f"*{search_term}*"))
+        if account:
+            ids |= set(self.ticket_search_strict(Fulltext=f"*{account}*"))
+        if not ids:
+            return []
+        tickets = self._ticket_get(sorted(ids), with_articles=False)
+        if not tickets:
+            # Search found candidates but none could be read back -- that's a
+            # failed check, not proof there's no duplicate.
+            raise ZnunyAPIError("TicketGet.Failed", f"could not read {len(ids)} matching ticket(s)")
+        matches = []
+        for t in tickets:
+            title = t.get("Title") or ""
+            if _title_has_ticket_id(title, search_term) or \
+                    self.extract_isp_ticket_id_from_title(title).get("ticket_id") == search_term:
+                matches.append(self._ticket_to_summary(t))
+        return matches
+
+    def create_ticket(self, ticket: dict, article: dict, dynamic_fields: list[dict] = None) -> dict:
+        """POST /Ticket (TicketCreate). Returns {"TicketID", "TicketNumber", ...}.
+
+        DynamicField MUST be a top-level array, sibling of Ticket/Article --
+        nested inside Ticket it silently no-ops (confirmed live by the
+        Znuny_API_TicketCreator project). Raises ZnunyCustomerNotFound when
+        Znuny rejects the CustomerUser login, ZnunyAPIError otherwise."""
+        body = {"Ticket": ticket, "Article": article}
+        if dynamic_fields:
+            body["DynamicField"] = dynamic_fields
+        user, password = self.create_credentials()
+        data = self._ws_post_strict("Ticket", body, auth={"UserLogin": user, "Password": password})
+        if not data.get("TicketID"):
+            raise ZnunyAPIError("TicketCreate.BadResponse", f"no TicketID in response: {data!r}"[:300])
+        return data
+
+    def zoom_url(self, ticket_id: str) -> str:
+        return self._zoom_url(ticket_id)
+
     def _customer_field_exists(self, field: str, value: str) -> "bool | None":
         """True if any ticket matches field==value (exact), False if none, None on
         error/unverifiable. Used by the ticket formatter's address/account checks
@@ -384,10 +480,6 @@ class ZnunyClient:
             return None
         ids = data.get("TicketID") if isinstance(data, dict) else None
         return bool(ids)
-
-    def verify_address(self, address_id: str) -> "bool | None":
-        """True if a ticket's CustomerID equals this address exactly (else False/None)."""
-        return self._customer_field_exists("CustomerID", address_id)
 
     def account_exists(self, account_id: str) -> "bool | None":
         """True if a ticket exists for this account (CustomerUserLogin) — possible relocation."""

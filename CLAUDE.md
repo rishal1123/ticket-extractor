@@ -376,6 +376,7 @@ Business logic separated from HTTP handlers:
 | `ConfigService` | config_service.py | DB-stored config management, password masking |
 | `SchedulerService` | scheduler_service.py | Background job scheduling (dual persistent worker threads) |
 | `BackupService` | backup_service.py | Database snapshot creation (SQLite online backup API) |
+| `ZnunyCreateService` | znuny_create_service.py | Admin "Create in Znuny" from the formatted-ticket page: creation rules (ported from Znuny_API_TicketCreator), duplicate check, REST TicketCreate, links the ticket |
 | `StaffMergeService` | staff_merge_service.py | Staff-name merge: same-name validation, preview/execute orchestration around `Database.get_staff_merge_preview`/`merge_staff_names` |
 
 `services/startup_service.py::run_startup_check()` (called from `app.py`'s lifespan, not part of the table above since it's not business logic in the same sense) builds and logs the startup diagnostics banner.
@@ -431,6 +432,7 @@ HTTP route handlers with dependency injection:
 | `/api/tickets/{id}` | GET | Single ticket details |
 | `/api/tickets/{id}/check-znuny` | POST | Check if ticket exists in Znuny |
 | `/api/tickets/{id}/sync-znuny` | POST | Fetch Znuny details for ticket |
+| `/api/tickets/{id}/create-in-znuny` | POST | Create the Znuny ticket from the formatted block (admin: `X-Admin-Password` header; `?relocation=` same as the format page). 409 + `message` when a rule refuses |
 | `/api/tickets/{id}/znuny-articles` | GET | Get Znuny articles |
 | `/api/tickets/{id}/site-visits` | GET | Get site visits for ticket |
 | `/api/tickets/check-all-znuny` | POST | Bulk check all tickets in Znuny |
@@ -550,6 +552,7 @@ cfg_OOREDOO_URL, cfg_OOREDOO_USERNAME, cfg_OOREDOO_PASSWORD
 cfg_ROL_URL, cfg_ROL_USERNAME, cfg_ROL_PASSWORD
 cfg_MEDIANET_URL, cfg_MEDIANET_USERNAME, cfg_MEDIANET_PASSWORD
 cfg_ZNUNY_URL, cfg_ZNUNY_USERNAME, cfg_ZNUNY_PASSWORD
+cfg_ZNUNY_CREATE_USERNAME, cfg_ZNUNY_CREATE_PASSWORD   (optional; Create in Znuny account)
 cfg_EXTRACTION_INTERVAL_MINUTES, cfg_ZNUNY_SYNC_INTERVAL_MINUTES
 cfg_DASHBOARD_HOST, cfg_DASHBOARD_PORT
 operating_hours_enabled, operating_hours_start, operating_hours_end
@@ -567,6 +570,24 @@ operating_hours_enabled, operating_hours_start, operating_hours_end
 **Credential guard:** Extractions are skipped if no portal credentials exist in the database yet.
 
 **Current version:** `APP_VERSION = "1.16.0"` in `config.py`
+
+### Create in Znuny (formatted-ticket page)
+
+`/tickets/{id}/format` has a **Create in Znuny** button. It opens a dialog showing exactly what will be sent (Type, Queue, CustomerUser, Title, Article body), plus any blocking reasons. The admin password is typed into the dialog and checked server-side against `admin_password`. This page opens in its own tab, so it can't rely on the sessionStorage `adminLoggedIn` flag. The rules are in `services/znuny_create_service.py`, ported from the sibling **Znuny_API_TicketCreator** project (`models/ticket_fields.py`, `SyncController.approve_ticket`). That project creates tickets from this app's `/api/external/isp-tickets` output. Keep the two in sync.
+
+- **Fixed fields:** State `Open`, PriorityID `3` (numeric, a name string is rejected), Service `OAN`, SLA `Residential Normal`, Queue from `PORTAL_QUEUE`, CustomerUser = `account`, Article = Phone / agent / internal (`IsVisibleForCustomer=0`), DynamicField `ISPTicket` = portal ticket_id. DynamicField **must be top-level**, not inside `Ticket`, or it silently no-ops.
+- **Type:** `Relocation` only when the formatter actually formatted it as one, i.e. NocBot found the account's old service. The portal's own "Relocation" label alone becomes New Service, with a note in the dialog. Otherwise the portal type passes through if it's a valid Znuny Type (case-insensitive), else `New Service`. Non-relocation title/body headings are rewritten to match the Type sent (`rewrite_type_wording`). Differs from the TicketCreator in one place: Medianet isn't forced to New Service, so a Medianet Fault (formatted with the Fault template) goes in as Fault.
+- **Relocation body:** the formatter's New/Old Address block is trusted as-is. If NocBot had no old-service data (`<enter Old Address>`), creation is **blocked**, because a Relocation ticket that doesn't describe the move is worse than none. Other `<enter X>` placeholders (FSAN, VLAN) are blanked, never sent literally. `ONT Contract Status` lines are always stripped.
+- **Required fields** (`missing_required_fields`), checked on the final body; an absent line, an empty value, a `-`, an `<enter …>` placeholder or a URL ending in `/`/`=` all count as missing. Any missing field blocks creation and shows a warning on the page **for every viewer**, not only admins (the Create button is disabled too):
+  - Ooredoo/ROL: Ticket ID, Ticket URL, Account #, Bandwidth, Customer Name, Phone, Address
+  - Dhiraagu: Order ID, Order URL, Service #, Service Profile, Customer Name, Phone, Address
+  - Medianet: Ticket ID or Ticket #, Ticket URL, Account #, Customer Name, Phone, Address (its templates have no bandwidth line)
+  - `Address` also accepts the relocation body's `New Address`.
+- **Blockers:** already linked (`in_znuny`), completed on the portal, formatter not ok or manual fields missing, no account, unknown portal queue.
+- **Live checks before TicketCreate:** `ZnunyClient.find_existing_isp_tickets()` searches by title plus an account fulltext search, matching the ISP id as a whole token (ROL uses the display id in `account`). A match is **linked, not duplicated**. A search failure blocks creation: the strict calls raise `ZnunyAPIError` instead of returning `[]`. Znuny rejecting the CustomerUser comes back as "add the customer in Znuny first". There is no browser fallback here; the TicketCreator has one.
+- A per-ticket lock stops a double-click from creating two tickets. On success the ticket is linked (`in_znuny`, number, zoom URL, `znuny_created_at`) and the sync fills in creator/articles.
+- Not ported: the TicketCreator's FSAN-sheet gate (this app has no FSAN DB) and its Agent-UI duplicate/customer checks.
+- Tickets are created on the Znuny this app is configured for (`cfg_ZNUNY_URL`). The agent account comes from **Admin → Config → Znuny Ticket Creation** (`cfg_ZNUNY_CREATE_USERNAME` / `cfg_ZNUNY_CREATE_PASSWORD`). When either field is blank it falls back to the Znuny API account (`ZnunyClient.create_credentials()`). Only TicketCreate uses the creation account; the duplicate search and all sync reads stay on the API account. Whichever account is used needs create permission on the OAN service/queues. The create dialog shows which account it will use ("Created as").
 
 ## Important Timestamps
 
@@ -628,7 +649,7 @@ pip install -r requirements-dev.txt
 pytest tests/ -v --tb=short
 ```
 
-**Isolation:** an autouse fixture in `tests/conftest.py` (`isolated_db_path`) monkeypatches `Config.DATABASE_PATH` to a fresh temp file for every test — `Database.__init__` defaults to `Config.DATABASE_PATH` whenever constructed with no argument, and most services/controllers construct their own `Database()` this way rather than receiving one via DI, so patching the class attribute (not just the `get_db()` singleton) is what keeps every code path a test can reach off the real production DB. A second autouse fixture (`_reset_znuny_class_state`) resets `ZnunyClient`'s class-level caches/login state around each test for the same reason. The shared `client` fixture (FastAPI `TestClient`) is deliberately **not** used as `with TestClient(app) as client:` — entering that context manager runs `app.py`'s lifespan, starting the real background scheduler (and, for Dhiraagu, a real headed browser).
+**Isolation:** an autouse fixture in `tests/conftest.py` (`isolated_db_path`) monkeypatches `Config.DATABASE_PATH` (and the `DATABASE_PATH` env var, which `config.py`'s `Config.get_*()` settings reads use) to a fresh temp file for every test — `Database.__init__` defaults to `Config.DATABASE_PATH` whenever constructed with no argument, and most services/controllers construct their own `Database()` this way rather than receiving one via DI, so patching the class attribute (not just the `get_db()` singleton) is what keeps every code path a test can reach off the real production DB. A second autouse fixture (`_reset_znuny_class_state`) resets `ZnunyClient`'s class-level caches/login state around each test for the same reason. The shared `client` fixture (FastAPI `TestClient`) is deliberately **not** used as `with TestClient(app) as client:` — entering that context manager runs `app.py`'s lifespan, starting the real background scheduler (and, for Dhiraagu, a real headed browser).
 
 **What's covered:** `database.py` core CRUD, the business-logic services extracted from it (`stats_service.py`'s CSV export/staff performance formatting, `backup_service.py`, `staff_merge_service.py`), `field_visits.py` controller endpoints, `startup_service.py`, and `znuny_client.py` — both its pure parsing helpers/caching logic (monkeypatched `_ticket_search`/`_ticket_get`) and its actual HTTP/JSON layer (`httpx.MockTransport` via the injectable `ZnunyClient(http_client=...)`). API-level tests hit real routes through `TestClient`.
 
@@ -825,7 +846,7 @@ The background scheduler (managed by `SchedulerService` in `services/scheduler_s
 `formatter/` (`formatter/model/`, `formatter/services/`) is a **shared domain-logic package, not a competing MVC hierarchy** — it doesn't duplicate this app's `models/`/`services/`/`controllers/` by accident. It was originally built for a standalone Flask/tkinter "paste raw ISP text, get a formatted ticket block" tool (`formatter/model/ticket_model.py`'s own docstring: *"This is the MVC 'model' that the controller talks to"* refers to that standalone tool's controller/view, which live outside this repo — there is no Flask/tkinter entry point here, only the reusable `model`/`services` layer). Two real, load-bearing consumers inside this app depend on it directly:
 
 - **Extractors** (`extractors/dhiraagu.py`, `medianet.py`, `rol.py`) import formatting helpers straight from `formatter.model.formatters` (`build_address`, `clean_building_code`, `RolFormatter`) for address/text cleanup during extraction.
-- **`utils/ticket_formatter.py`** wraps `formatter.model`/`formatter.services` (detection, `TicketModel`, `rules_store`, `clipboard`) to power this app's own ticket-formatting admin feature, explicitly to keep output identical to the standalone tool's.
+- **`utils/ticket_formatter.py`** wraps `formatter.model`/`formatter.services` (detection, `TicketModel`, `clipboard`) to power this app's own ticket-formatting feature, explicitly to keep output identical to the standalone tool's. It deliberately does **not** apply the standalone tool's validations: no atoll/street-zone rules (`rules_store`) and no Znuny "address exists as CustomerID" check (`TicketModel.build(verify_address=False)`). Only the Znuny account check (possible relocation) runs.
 
 Because of this, don't move `formatter/model`/`formatter/services` into `models/`/`services/` — they aren't domain models of this app's own ticket/Znuny/staff data, they're ISP text-parsing/formatting utilities intentionally shared with an external tool. Treat `formatter/` as a small internal library the extractor app happens to depend on, not orphaned structure.
 

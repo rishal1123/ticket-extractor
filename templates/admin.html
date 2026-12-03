@@ -685,6 +685,30 @@
             </div>
         </div>
 
+        <!-- Znuny ticket creation -->
+        <div class="col-12 col-md-6">
+            <div class="config-section portal-znuny">
+                <h6><i class="bi bi-send-plus me-1"></i>Znuny Ticket Creation</h6>
+                <p class="small text-muted mb-2">
+                    Agent account used by <strong>Create in Znuny</strong> on the formatted-ticket page.
+                    Leave both blank to create as the Znuny API account above.
+                </p>
+                <div class="mb-2">
+                    <label class="form-label small" for="cfg_ZNUNY_CREATE_USERNAME">Username</label>
+                    <input type="text" class="form-control form-control-sm" id="cfg_ZNUNY_CREATE_USERNAME" autocomplete="off">
+                </div>
+                <div class="mb-0">
+                    <label class="form-label small" for="cfg_ZNUNY_CREATE_PASSWORD">Password</label>
+                    <div class="input-group input-group-sm">
+                        <input type="password" class="form-control" id="cfg_ZNUNY_CREATE_PASSWORD" autocomplete="new-password">
+                        <button class="btn btn-outline-secondary password-toggle" type="button" onclick="togglePassword('cfg_ZNUNY_CREATE_PASSWORD')">
+                            <i class="bi bi-eye"></i>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <!-- NocBot -->
         <div class="col-12 col-md-6">
             <div class="config-section">
@@ -1665,6 +1689,7 @@ const configKeys = [
     'ROL_URL', 'ROL_USERNAME', 'ROL_PASSWORD',
     'MEDIANET_URL', 'MEDIANET_USERNAME', 'MEDIANET_PASSWORD',
     'ZNUNY_URL', 'ZNUNY_USERNAME', 'ZNUNY_PASSWORD',
+    'ZNUNY_CREATE_USERNAME', 'ZNUNY_CREATE_PASSWORD',
     'NOCBOT_URL', 'NOCBOT_API_KEY',
     'EXTRACTION_INTERVAL_MINUTES', 'DASHBOARD_HOST', 'DASHBOARD_PORT',
     'FLARESOLVERR_URL'

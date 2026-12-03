@@ -1,0 +1,402 @@
+"""Create a Znuny ticket for an ISP ticket from its formatted block.
+
+Admin-triggered from the formatted-ticket page (/tickets/{id}/format). The
+creation rules are ported from the sibling Znuny_API_TicketCreator project
+(models/ticket_fields.py + controllers/sync_controller.py), which consumes
+this app's own formatter output through /api/external/isp-tickets and
+settled them against live Znuny tickets. Differences from that project are
+called out where they apply; the main ones:
+
+- Relocation vs New Service is decided by THIS app's formatter (NocBot-backed,
+  see formatter/model/ticket_model.py), i.e. what the admin is looking at on
+  the page. The TicketCreator trusts that same output as-is whenever it
+  already has the New/Old Address shape (its extractor_already_relocated).
+- No FSAN-sheet gate and no browser fallback for creating a missing Znuny
+  CustomerUser -- this app has neither the FSAN database nor the Agent-UI
+  automation. A missing customer is reported back so it can be added in
+  Znuny first.
+- The duplicate check uses REST TicketSearch (routed on the Znuny this app
+  syncs from), not the TicketCreator's Customer Information Center scrape.
+"""
+
+from __future__ import annotations
+
+import re
+import threading
+from dataclasses import dataclass, field
+from typing import Optional
+
+from database import Database, now_maldives
+from utils.logger import get_logger
+
+logger = get_logger("znuny_create")
+
+# --------------------------------------------------------------------------- #
+# Fixed field values (same as Znuny_API_TicketCreator's ticket_fields.py)
+# --------------------------------------------------------------------------- #
+PRIORITY_ID = 3                 # "Regular" -- must be numeric, a name string is rejected
+DEFAULT_STATE = "Open"
+SERVICE_NAME = "OAN"
+SLA_NAME = "Residential Normal"
+DEFAULT_TYPE = "New Service"
+RELOCATION_TYPE = "Relocation"
+ISP_TICKET_DYNAMIC_FIELD = "ISPTicket"
+
+# Same mapping as controllers/api.py's PORTAL_QUEUE (the external export's
+# suggested_queue, which is what the TicketCreator sends as Ticket.Queue).
+PORTAL_QUEUE = {
+    "dhiraagu": "*Dhiraagu",
+    "ooredoo": "*Ooredoo",
+    "medianet": "*Medianet",
+    "rol": "*ROL",
+}
+
+# Every #TypeID option on Znuny's AgentTicketPhone form. A Type outside this
+# set fails TicketCreate ("TypeID or Type parameter is invalid").
+VALID_TYPE_NAMES = (
+    "Batch Disconnection", "Batch Re-Connection", "Disconnect", "Fault",
+    "New Service", "Ownership Change", "Package Change", "Re-Configuration",
+    "Relocation", "S - Billing Queries", "S - SOP Queries", "T - OAN Site Visit",
+    "T - Preventative Maintenance", "Unclassified", "Z-NOC Operations",
+    "Z-SmartCom", "Z-Urban Glide", "Z-Urbanco",
+)
+_TYPE_BY_LOWER = {name.lower(): name for name in VALID_TYPE_NAMES}
+
+# The formatter writes "<enter X>" where it had no value for a field.
+_PLACEHOLDER_RE = re.compile(r"<enter ([^>]*)>")
+_CONTRACT_STATUS_LINE_RE = re.compile(r"^ONT Contract Status\s*:.*\n?", re.MULTILINE)
+
+
+# Identity lines every created ticket must carry, per portal, as
+# (field name shown to the user, accepted labels in the formatted body).
+# Ooredoo/ROL share one set; Dhiraagu names them Order/Service; Medianet's
+# templates use "Ticket ID" (relocation) or "Ticket #" and have no bandwidth.
+_REQUIRED_FIELDS = {
+    "ooredoo": [
+        ("Ticket ID", ("Ticket ID",)), ("Ticket URL", ("Ticket URL",)),
+        ("Account #", ("Account #",)), ("Bandwidth", ("Bandwidth",)),
+        ("Customer Name", ("Customer Name",)), ("Phone", ("Phone",)),
+    ],
+    "dhiraagu": [
+        ("Order ID", ("Order ID",)), ("Order URL", ("Order URL",)),
+        ("Service #", ("Service #",)), ("Service Profile", ("Service Profile",)),
+        ("Customer Name", ("Customer Name",)), ("Phone", ("Phone",)),
+    ],
+    "medianet": [
+        ("Ticket ID", ("Ticket ID", "Ticket #")), ("Ticket URL", ("Ticket URL",)),
+        ("Account #", ("Account #",)),
+        ("Customer Name", ("Customer Name",)), ("Phone", ("Phone",)),
+    ],
+}
+_REQUIRED_FIELDS["rol"] = _REQUIRED_FIELDS["ooredoo"]
+# Every portal: the service address ("New Address" on a relocation body).
+for _fields in (_REQUIRED_FIELDS["ooredoo"], _REQUIRED_FIELDS["dhiraagu"], _REQUIRED_FIELDS["medianet"]):
+    _fields.append(("Address", ("Address", "New Address")))
+
+
+def _line_value(body: str, labels) -> Optional[str]:
+    """Value of the first "{label} : value" line for any of `labels`, or None
+    when no such line exists."""
+    for label in labels:
+        m = re.search(rf"^{re.escape(label)}\s*:(.*)$", body or "", re.MULTILINE)
+        if m:
+            return m.group(1).strip()
+    return None
+
+
+def missing_required_fields(portal: str, body: str) -> list[str]:
+    """Required identity fields that are absent, empty or still a placeholder.
+    A URL counts as missing when it ends in "/" or "=" -- the formatter builds
+    it from the ticket/order id, so an empty id leaves a dangling URL. A value
+    of only dashes (portals show "-" for an empty field) counts as missing."""
+    missing = []
+    for name, labels in _REQUIRED_FIELDS.get((portal or "").lower(), []):
+        value = _line_value(body, labels)
+        if not value or not value.strip("-– ") or value.startswith("<enter") or \
+                (name.endswith("URL") and value.endswith(("/", "="))):
+            missing.append(name)
+    return missing
+
+
+class CreateBlocked(Exception):
+    """A rule says this ticket must not be created (as it currently stands)."""
+
+
+@dataclass
+class CreatePlan:
+    """Exactly what would be sent to TicketCreate, plus why it may not be."""
+    ticket: dict = field(default_factory=dict)
+    article: dict = field(default_factory=dict)
+    dynamic_fields: list = field(default_factory=list)
+    type_name: str = ""
+    relocation: bool = False
+    blockers: list = field(default_factory=list)   # reasons creation is refused
+    notes: list = field(default_factory=list)      # informational, shown before confirming
+    missing_fields: list = field(default_factory=list)  # required identity lines absent/empty
+
+    @property
+    def can_create(self) -> bool:
+        return not self.blockers
+
+
+# --------------------------------------------------------------------------- #
+# Rules (pure)
+# --------------------------------------------------------------------------- #
+def resolve_type(ticket_type: Optional[str], relocation: bool) -> str:
+    """Znuny Type for a ticket.
+
+    - Relocation only when the formatter actually formatted it as one -- the
+      portal's own "Relocation" label is not trusted on its own (the
+      TicketCreator learned this from real tickets created Type=Relocation
+      with no old-address data). A portal "Relocation" that the formatter
+      turned into New Service is sent as New Service.
+    - Otherwise the portal's type passes through when it IS a Znuny Type
+      (Dhiraagu order types, Ooredoo "Fault", ...), else New Service (covers
+      Ooredoo "Installation", Medianet's CRM categories like "Customer
+      Inquiry"/"New Connections"). Matched case-insensitively.
+
+    One deliberate difference: the TicketCreator forces New Service for every
+    Medianet ticket, but this formatter renders a Medianet "Fault" ticket with
+    the Fault template, so the Type follows it rather than contradicting the
+    body.
+    """
+    if relocation:
+        return RELOCATION_TYPE
+    resolved = _TYPE_BY_LOWER.get((ticket_type or "").strip().lower(), DEFAULT_TYPE)
+    return DEFAULT_TYPE if resolved == RELOCATION_TYPE else resolved
+
+
+def rewrite_type_wording(text: str, type_name: str) -> str:
+    """Make the "{ISP} - {Type}" heading say `type_name`.
+
+    Title shape: "{ISP} - {Type} - {address} / ..."; body's first line:
+    "{ISP} - {Type}". The formatter's heading label and the Type sent can
+    drift (e.g. Dhiraagu order types the formatter labels differently), and
+    agents were found re-creating correctly-worded duplicates when they did --
+    so the text is forced to agree with the Type. ISP names never contain
+    " - ", so the first occurrence marks the end of "{ISP} - ".
+    """
+    if not text:
+        return text
+    first_sep = text.find(" - ")
+    if first_sep == -1:
+        return text
+    prefix = text[:first_sep + 3]
+    rest = text[first_sep + 3:]
+    line_end = rest.find("\n")
+    line = rest if line_end == -1 else rest[:line_end]
+    tail = "" if line_end == -1 else rest[line_end:]
+    sep_idx = line.find(" - ")
+    after = line[sep_idx:] if sep_idx != -1 else ""
+    return f"{prefix}{type_name}{after}{tail}"
+
+
+def strip_contract_status_line(body: str) -> str:
+    """Drop an "ONT Contract Status: ..." line (never carried into Znuny).
+    Removes only the line and its own newline, so neighbours don't merge."""
+    return _CONTRACT_STATUS_LINE_RE.sub("", body) if body else body
+
+
+def split_formatted(text: str) -> tuple[str, str]:
+    """The formatter's block is "{title}\\n\\n{body}" (same split the external
+    export uses for formatted_title/formatted_body)."""
+    title, _, body = (text or "").partition("\n\n")
+    return title.strip(), body.strip()
+
+
+def build_plan(ticket, formatted: dict) -> CreatePlan:
+    """Apply every rule to a ticket + its format_ticket_dump() result.
+
+    Pure (no network) so the page can show the exact payload before the
+    admin confirms, and the create endpoint can re-run it server-side.
+    """
+    plan = CreatePlan()
+    portal = (ticket.portal or "").lower()
+
+    if ticket.in_znuny or ticket.znuny_ticket_id:
+        plan.blockers.append(
+            f"Already linked to Znuny ticket {ticket.znuny_ticket_id or '(number unknown)'}.")
+    if ticket.completed_at:
+        plan.blockers.append("This ticket is no longer open on the ISP portal.")
+    if not formatted.get("ok"):
+        plan.blockers.append(formatted.get("error") or "The ticket could not be formatted.")
+        return plan
+    if formatted.get("missing"):
+        plan.blockers.append("Fill in before creating: " + ", ".join(formatted["missing"]))
+    if not (ticket.account or "").strip():
+        plan.blockers.append("No account number -- Znuny's CustomerUser is the account, so it is required.")
+
+    queue = PORTAL_QUEUE.get(portal)
+    if not queue:
+        plan.blockers.append(f"No Znuny queue is configured for portal '{ticket.portal}'.")
+
+    relocation = bool(formatted.get("relocation"))
+    type_name = resolve_type(ticket.ticket_type, relocation)
+    title, body = split_formatted(formatted.get("text") or "")
+
+    if relocation:
+        # The formatter's relocation block is already the New/Old Address
+        # template, Relocation-worded -- trusted as-is (TicketCreator's
+        # extractor_already_relocated rule). Without NocBot's old-service
+        # data it can't name the old address, and a Relocation ticket whose
+        # body doesn't describe the move is worse than none.
+        if "<enter Old Address>" in body:
+            plan.blockers.append(
+                "Relocation without old-service data: NocBot has no existing service for account "
+                f"{ticket.account or '?'}, so the old address is unknown. Switch to New Service, "
+                "or create this one by hand.")
+    else:
+        title = rewrite_type_wording(title, type_name)
+        body = rewrite_type_wording(body, type_name)
+        if (ticket.ticket_type or "").strip().lower() == "relocation":
+            plan.notes.append(
+                "The portal calls this a Relocation, but NocBot has no existing service for the "
+                "account, so it is being created as New Service.")
+
+    body = strip_contract_status_line(body)
+
+    # Remaining "<enter X>" placeholders (FSAN, VLAN) become blank, the same as
+    # the TicketCreator leaves an unknown FSAN/VLAN line empty -- a literal
+    # "<enter ...>" must never reach Znuny.
+    blanked = _PLACEHOLDER_RE.findall(title) + _PLACEHOLDER_RE.findall(body)
+    if blanked:
+        title = _PLACEHOLDER_RE.sub("", title)
+        body = _PLACEHOLDER_RE.sub("", body)
+        plan.notes.append("Left blank (no value available): " + ", ".join(dict.fromkeys(blanked)))
+
+    if not title or not body:
+        plan.blockers.append("The formatted ticket has no title or body.")
+
+    plan.missing_fields = missing_required_fields(portal, body)
+    if plan.missing_fields:
+        plan.blockers.append("Missing required fields: " + ", ".join(plan.missing_fields) + ".")
+
+    plan.relocation = relocation
+    plan.type_name = type_name
+    plan.ticket = {
+        "Title": title,
+        "Queue": queue,
+        "State": DEFAULT_STATE,
+        "PriorityID": PRIORITY_ID,
+        "Type": type_name,
+        "CustomerUser": (ticket.account or "").strip(),
+        "Service": SERVICE_NAME,
+        "SLA": SLA_NAME,
+    }
+    plan.article = {
+        "Subject": title,
+        "Body": body,
+        "ContentType": "text/plain; charset=utf8",
+        "CommunicationChannel": "Phone",
+        "SenderType": "agent",
+        "IsVisibleForCustomer": 0,
+    }
+    plan.dynamic_fields = [{"Name": ISP_TICKET_DYNAMIC_FIELD, "Value": ticket.ticket_id}]
+    return plan
+
+
+def search_term_for(ticket) -> str:
+    """The id Znuny titles carry for this ticket -- ROL titles use the display
+    id stored in `account`, every other portal the ticket_id (same rule as the
+    Znuny sync's check_ticket_sync calls)."""
+    if (ticket.portal or "").lower() == "rol" and ticket.account:
+        return ticket.account
+    return ticket.ticket_id
+
+
+# --------------------------------------------------------------------------- #
+# Orchestration
+# --------------------------------------------------------------------------- #
+_locks: dict[int, threading.Lock] = {}
+_locks_guard = threading.Lock()
+
+
+def _lock_for(db_id: int) -> threading.Lock:
+    """Per-ticket lock: a double-clicked Create must not make two Znuny
+    tickets (a real bug the TicketCreator hit before it serialized approvals)."""
+    with _locks_guard:
+        return _locks.setdefault(db_id, threading.Lock())
+
+
+class ZnunyCreateService:
+    def __init__(self, db: Database = None, znuny=None):
+        self.db = db or Database()
+        self._znuny = znuny
+
+    def _client(self):
+        if self._znuny is None:
+            from znuny_client import ZnunyClient
+            self._znuny = ZnunyClient()
+        return self._znuny
+
+    def _format(self, ticket, relocation: Optional[bool]) -> dict:
+        from utils.ticket_formatter import format_ticket_dump, manual_from_ticket
+        return format_ticket_dump(ticket.raw_dump, ticket.portal, manual_from_ticket(ticket),
+                                  relocation=relocation, ticket_type=ticket.ticket_type)
+
+    def plan_for(self, db_id: int, relocation: Optional[bool] = None,
+                 formatted: dict = None) -> tuple[object, CreatePlan]:
+        ticket = self.db.get_ticket_by_id(db_id)
+        if not ticket:
+            raise CreateBlocked("Ticket not found.")
+        if formatted is None:
+            formatted = self._format(ticket, relocation)
+        return ticket, build_plan(ticket, formatted)
+
+    def create(self, db_id: int, relocation: Optional[bool] = None) -> dict:
+        """Re-runs every rule server-side, checks Znuny live for a duplicate,
+        creates the ticket and links it. Raises CreateBlocked with a
+        user-facing reason when anything stops it."""
+        from znuny_client import ZnunyAPIError, ZnunyCustomerNotFound
+
+        lock = _lock_for(db_id)
+        if not lock.acquire(blocking=False):
+            raise CreateBlocked("A create for this ticket is already in progress.")
+        try:
+            # Re-read inside the lock so a create that just finished is seen.
+            ticket, plan = self.plan_for(db_id, relocation)
+            if plan.blockers:
+                raise CreateBlocked(" ".join(plan.blockers))
+
+            client = self._client()
+            term = search_term_for(ticket)
+            try:
+                existing = client.find_existing_isp_tickets(term, ticket.account)
+            except ZnunyAPIError as e:
+                raise CreateBlocked(f"Could not check Znuny for an existing ticket ({e}). Nothing was created.")
+            if existing:
+                first = existing[0]
+                # Link the ticket we found, so the page and dashboard stop
+                # offering to create it; the sync fills in the details.
+                self.db.update_znuny_status(db_id, True, first.get("ticket_number"))
+                self.db.update_znuny_details(db_id, znuny_url=first.get("href"))
+                numbers = ", ".join(t.get("ticket_number", "?") for t in existing)
+                raise CreateBlocked(
+                    f"Znuny already has a ticket for {ticket.portal} {term}: #{numbers} "
+                    f"({first.get('href')}). It has been linked; nothing was created.")
+
+            try:
+                result = client.create_ticket(plan.ticket, plan.article, plan.dynamic_fields)
+            except ZnunyCustomerNotFound:
+                raise CreateBlocked(
+                    f"Znuny has no customer user '{plan.ticket['CustomerUser']}'. Add the customer "
+                    "in Znuny first, then try again.")
+            except ZnunyAPIError as e:
+                raise CreateBlocked(f"Znuny refused the ticket: {e}")
+
+            number = str(result.get("TicketNumber") or "")
+            url = client.zoom_url(str(result["TicketID"]))
+            self.db.update_znuny_status(db_id, True, number or None)
+            self.db.update_znuny_details(db_id, znuny_created_at=now_maldives(), znuny_url=url)
+            try:
+                client.clear_cache()
+            except Exception:  # pragma: no cover - cache reset is best-effort
+                pass
+            message = (f"Created Znuny ticket #{number} ({plan.type_name}) for "
+                       f"{ticket.portal} {ticket.ticket_id}")
+            logger.info(message)
+            self.db.log_system("INFO", "znuny_create", message, url)
+            return {"ticket_number": number, "ticket_id": str(result["TicketID"]),
+                    "url": url, "type": plan.type_name}
+        finally:
+            lock.release()
