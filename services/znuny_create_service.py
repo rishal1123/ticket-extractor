@@ -300,6 +300,20 @@ def build_plan(ticket, formatted: dict) -> CreatePlan:
     return plan
 
 
+def customer_last_name(stored: Optional[str], body: str) -> str:
+    """The customer user's last name: the ticket's stored customer name, but
+    when that is a single word (e.g. just "Mohamed" -- some portal list
+    columns carry only part of the name) the full name from the formatted
+    ticket's "Customer Name" line, which comes from the extracted detail page."""
+    stored = " ".join((stored or "").split())
+    extracted = " ".join((_line_value(body, ("Customer Name",)) or "").split())
+    if extracted.startswith("<enter") or not extracted.strip("-– "):
+        extracted = ""
+    if len(stored.split()) <= 1 and len(extracted.split()) > len(stored.split()):
+        return extracted
+    return stored or extracted
+
+
 def _plan_customer(plan: CreatePlan, ticket, body: str) -> None:
     """The customer user created if Znuny has none for this account. Same
     inputs the TicketCreator gets from /api/external/isp-tickets: the
@@ -307,7 +321,7 @@ def _plan_customer(plan: CreatePlan, ticket, body: str) -> None:
     from services.znuny_customer_service import UnsupportedProvider, customer_fields
 
     address = (getattr(ticket, "address", None) or "").strip()
-    name = (getattr(ticket, "customer_name", None) or _line_value(body, ("Customer Name",)) or "").strip()
+    name = customer_last_name(getattr(ticket, "customer_name", None), body)
     phone = (_line_value(body, ("Phone",)) or "").strip()
     try:
         fields = customer_fields(ticket.portal, ticket.account, name, phone, address)

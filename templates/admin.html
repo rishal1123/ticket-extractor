@@ -1127,14 +1127,25 @@ document.addEventListener('DOMContentLoaded', function() {
     checkAdminLogin();
 });
 
-function checkAdminLogin() {
+async function checkAdminLogin() {
     const isLoggedIn = sessionStorage.getItem('adminLoggedIn') === 'true';
-    if (isLoggedIn) {
-        showAdminContent();
-    } else {
-        // Redirect to login page
+    if (!isLoggedIn) {
         window.location.href = '/login?return=/admin';
+        return;
     }
+    // The tab's flag can outlive the server-side sign-in (it predates the
+    // cookie, or the cookie expired). Re-login once so other tabs (the
+    // formatted-ticket page's Create in Znuny) recognise the admin too.
+    try {
+        const res = await fetch('/api/admin/session');
+        const data = await res.json();
+        if (res.ok && !data.signed_in) {
+            sessionStorage.removeItem('adminLoggedIn');
+            window.location.href = '/login?return=/admin';
+            return;
+        }
+    } catch (e) { /* server unreachable: keep the old behaviour */ }
+    showAdminContent();
 }
 
 function showAdminContent() {

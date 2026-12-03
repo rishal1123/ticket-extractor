@@ -7,10 +7,14 @@ So a successful /api/admin/login also sets an HttpOnly cookie holding a random
 token, and server-side checks (Create in Znuny) accept that cookie instead of
 asking for the password again.
 
-Tokens live in memory only: a restart signs everyone out of this shortcut, and
-the password prompt is the fallback.
+Tokens are kept in app_settings (as SHA-256 hashes, so the DB never holds a
+usable token), so a restart or redeploy doesn't sign anyone out. The admin
+pages check /api/admin/session on load and send a tab whose flag outlived its
+cookie back to the login page, keeping the two in step.
 """
 
+import hashlib
+import json
 import secrets
 import threading
 import time
@@ -18,43 +22,63 @@ from typing import Optional
 
 COOKIE_NAME = "admin_session"
 TTL_SECONDS = 12 * 60 * 60
+SETTING_KEY = "admin_session_tokens"
 
-_tokens: dict = {}  # token -> expiry (epoch seconds)
 _lock = threading.Lock()
+
+
+def _db():
+    from database import Database
+    return Database()
+
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _load(db) -> dict:
+    try:
+        data = json.loads(db.get_setting(SETTING_KEY, "{}") or "{}")
+        return data if isinstance(data, dict) else {}
+    except (ValueError, TypeError):
+        return {}
+
+
+def _save(db, tokens: dict) -> None:
+    db.set_setting(SETTING_KEY, json.dumps(tokens), "Admin sign-in sessions (hashed tokens)")
 
 
 def issue() -> str:
     token = secrets.token_urlsafe(32)
     with _lock:
+        db = _db()
         now = time.time()
-        for t in [t for t, exp in _tokens.items() if exp <= now]:
-            del _tokens[t]
-        _tokens[token] = now + TTL_SECONDS
+        tokens = {h: exp for h, exp in _load(db).items() if exp > now}
+        tokens[_hash(token)] = now + TTL_SECONDS
+        _save(db, tokens)
     return token
 
 
 def is_valid(token: Optional[str]) -> bool:
     if not token:
         return False
-    with _lock:
-        exp = _tokens.get(token)
-        if exp is None:
-            return False
-        if exp <= time.time():
-            del _tokens[token]
-            return False
-        return True
+    exp = _load(_db()).get(_hash(token))
+    return exp is not None and exp > time.time()
 
 
 def revoke(token: Optional[str]) -> None:
-    if token:
-        with _lock:
-            _tokens.pop(token, None)
+    if not token:
+        return
+    with _lock:
+        db = _db()
+        tokens = _load(db)
+        if tokens.pop(_hash(token), None) is not None:
+            _save(db, tokens)
 
 
 def revoke_all() -> None:
     with _lock:
-        _tokens.clear()
+        _save(_db(), {})
 
 
 def set_cookie(response, token: str) -> None:

@@ -430,6 +430,26 @@ class TestCustomerFields:
         found = conflicts_in_rows(rows, "Ooredoo", "7001")
         assert [(c["account"], c["znuny_url"]) for c in found] == [("6000", "u1")]
 
+    @pytest.mark.parametrize("stored,body_name,expected", [
+        ("Mohamed", "Mohamed Ali Hassan", "Mohamed Ali Hassan"),   # single word -> extracted full name
+        ("Fathmath Test", "Fathmath", "Fathmath Test"),            # already full: kept
+        ("Mohamed", "Mohamed", "Mohamed"),                         # nothing fuller available
+        ("Mohamed", "<enter Customer Name>", "Mohamed"),           # placeholder ignored
+        ("", "Aishath Riza", "Aishath Riza"),                      # nothing stored
+        (None, "-", ""),
+    ])
+    def test_last_name_prefers_full_name(self, stored, body_name, expected):
+        body = OOREDOO_NEW.split("\n\n", 1)[1].replace("Customer Name: Fathmath Test",
+                                                        f"Customer Name: {body_name}")
+        assert zc.customer_last_name(stored, body) == expected
+
+    def test_plan_uses_full_name_for_single_word(self):
+        formatted = _formatted(OOREDOO_NEW.replace("Fathmath Test", "Mohamed Ali Hassan"))
+        plan = zc.build_plan(_ticket(account="40108339", address="BLD-01-02", customer_name="Mohamed"),
+                             formatted)
+        assert plan.customer["UserFirstname"] == "40108339"
+        assert plan.customer["UserLastname"] == "Mohamed Ali Hassan"
+
     def test_plan_shows_customer_or_why_not(self):
         plan = zc.build_plan(_ticket(address="BLD-01-02", customer_name="Fathmath Test"), _formatted())
         assert plan.customer["UserCustomerID"] == "BLD-01-02"
@@ -505,6 +525,27 @@ class TestSignedInAdmin:
         assert not admin_session.is_valid(other)
         # The browser that made the change stays signed in.
         assert client.post(f"/api/tickets/{db_id}/create-in-znuny").status_code == 409
+
+    def test_sign_in_survives_restart(self, client, isolated_db_path):
+        import importlib
+        from services import admin_session
+        db_id = self._linked_ticket()
+        self._login(client)
+        importlib.reload(admin_session)   # fresh process state; only the DB remains
+        assert client.post(f"/api/tickets/{db_id}/create-in-znuny").status_code == 409
+
+    def test_db_holds_no_usable_token(self, client, isolated_db_path):
+        from services import admin_session
+        self._login(client)
+        token = client.cookies.get(admin_session.COOKIE_NAME)
+        assert token not in (Database().get_setting(admin_session.SETTING_KEY) or "")
+
+    def test_session_endpoint(self, client, isolated_db_path):
+        assert client.get("/api/admin/session").json() == {"signed_in": False}
+        self._login(client)
+        assert client.get("/api/admin/session").json() == {"signed_in": True}
+        client.post("/api/admin/logout")
+        assert client.get("/api/admin/session").json() == {"signed_in": False}
 
     def test_page_knows_admin_is_signed_in(self, client, isolated_db_path):
         db = Database()

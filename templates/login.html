@@ -92,12 +92,20 @@
 
 {% block script %}
 // Check if already logged in
-document.addEventListener('DOMContentLoaded', function() {
-    if (sessionStorage.getItem('adminLoggedIn') === 'true') {
-        // Already logged in, redirect to admin
-        window.location.href = '/admin';
-    }
+document.addEventListener('DOMContentLoaded', async function() {
     document.getElementById('password').focus();
+    if (sessionStorage.getItem('adminLoggedIn') !== 'true') return;
+    // Skip the login only when the server agrees (the sign-in cookie is
+    // valid); otherwise drop the stale flag and let the admin sign in.
+    try {
+        const res = await fetch('/api/admin/session');
+        const data = await res.json();
+        if (res.ok && data.signed_in) {
+            window.location.href = '/admin';
+            return;
+        }
+    } catch (e) { /* fall through to the login form */ }
+    sessionStorage.removeItem('adminLoggedIn');
 });
 
 function togglePassword() {

@@ -245,6 +245,13 @@ async def admin_login(request: Request, db: Database = Depends(get_db)):
         return JSONResponse(content={"success": False, "message": "Invalid password"})
 
 
+@router.get("/session")
+async def admin_session_status(request: Request):
+    """Whether this browser's admin sign-in cookie is still valid. The admin
+    pages use it to catch a sessionStorage flag that outlived its cookie."""
+    return {"signed_in": admin_session.is_valid(request.cookies.get(admin_session.COOKIE_NAME))}
+
+
 @router.post("/logout")
 async def admin_logout(request: Request):
     """Forget this browser's admin sign-in cookie."""
