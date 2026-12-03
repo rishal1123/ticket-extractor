@@ -489,6 +489,7 @@ async def sync_ticket_znuny(ticket_id: int):
 @handle_errors("create Znuny ticket")
 async def create_ticket_in_znuny(
     ticket_id: int,
+    request: Request,
     relocation: Optional[bool] = Query(
         default=None,
         description="Same as the format page's ?relocation=: omit to auto-decide, "
@@ -497,12 +498,15 @@ async def create_ticket_in_znuny(
     db: Database = Depends(get_db),
 ):
     """Create the Znuny ticket for an ISP ticket from its formatted block
-    (admin only). Every creation rule is re-applied server-side -- see
+    (admin only: a signed-in admin's session cookie, or the admin password in
+    X-Admin-Password). Every creation rule is re-applied server-side -- see
     services/znuny_create_service.py."""
     from starlette.concurrency import run_in_threadpool
+    from services import admin_session
     from services.znuny_create_service import ZnunyCreateService, CreateBlocked
 
-    if x_admin_password != db.get_setting("admin_password", "admin123"):
+    signed_in = admin_session.is_valid(request.cookies.get(admin_session.COOKIE_NAME))
+    if not signed_in and x_admin_password != db.get_setting("admin_password", "admin123"):
         raise HTTPException(status_code=403, detail="Invalid admin password")
     try:
         created = await run_in_threadpool(ZnunyCreateService(db).create, ticket_id, relocation)

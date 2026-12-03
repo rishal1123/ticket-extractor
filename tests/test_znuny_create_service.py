@@ -165,10 +165,11 @@ def test_rol_searches_by_display_id():
 # Orchestration
 # --------------------------------------------------------------------------- #
 class FakeZnuny:
-    def __init__(self, existing=None, search_error=None, create_error=None):
+    def __init__(self, existing=None, search_error=None, create_error=None, missing_customer=False):
         self.existing = existing or []
         self.search_error = search_error
         self.create_error = create_error
+        self.missing_customer = missing_customer   # until a customer creator adds it
         self.created = []
 
     def find_existing_isp_tickets(self, term, account=None):
@@ -177,6 +178,8 @@ class FakeZnuny:
         return self.existing
 
     def create_ticket(self, ticket, article, dynamic_fields):
+        if self.missing_customer:
+            raise ZnunyCustomerNotFound("TicketCreate.InvalidParameter", "CustomerUser invalid")
         if self.create_error:
             raise self.create_error
         self.created.append((ticket, article, dynamic_fields))
@@ -197,8 +200,24 @@ def db_ticket(isolated_db_path):
     return db, db_id
 
 
-def _service(db, fake, monkeypatch, formatted=None):
-    svc = zc.ZnunyCreateService(db, znuny=fake)
+class FakeCustomers:
+    """Stands in for ZnunyCustomerCreator (the Agent-UI browser)."""
+
+    def __init__(self, znuny=None, error=None, sticky=False):
+        self.znuny, self.error, self.sticky = znuny, error, sticky
+        self.calls = []
+
+    def create(self, portal, fields):
+        self.calls.append((portal, fields))
+        if self.error:
+            raise self.error
+        if self.znuny is not None and not self.sticky:
+            self.znuny.missing_customer = False
+        return "https://znuny/otrs/index.pl?Action=AdminCustomerUser"
+
+
+def _service(db, fake, monkeypatch, formatted=None, customers=None):
+    svc = zc.ZnunyCreateService(db, znuny=fake, customers=customers)
     monkeypatch.setattr(svc, "_format", lambda t, r: formatted or _formatted())
     return svc
 
@@ -242,12 +261,64 @@ class TestCreate:
         assert fake.created == []
         assert not db.get_ticket_by_id(db_id).in_znuny
 
-    def test_missing_customer_user_reported(self, db_ticket, monkeypatch):
+    def test_missing_customer_created_then_ticket(self, db_ticket, monkeypatch):
         db, db_id = db_ticket
-        fake = FakeZnuny(create_error=ZnunyCustomerNotFound("TicketCreate.InvalidParameter", "CustomerUser"))
-        with pytest.raises(zc.CreateBlocked, match="no customer user '7001'"):
-            _service(db, fake, monkeypatch).create(db_id)
+        fake = FakeZnuny(missing_customer=True)
+        customers = FakeCustomers(fake)
+        result = _service(db, fake, monkeypatch, customers=customers).create(db_id)
+        assert result["customer_created"] is True
+        assert len(fake.created) == 1
+        portal, fields = customers.calls[0]
+        assert portal == "ooredoo"
+        assert fields == {"UserFirstname": "7001", "UserLastname": "Fathmath Test", "UserLogin": "7001",
+                          "UserEmail": "7001@ooredoo.mv", "UserPhone": "7912550",
+                          "UserCustomerID": "BLD-01-02"}
+        assert db.get_ticket_by_id(db_id).in_znuny
+
+    def test_existing_customer_never_opens_browser(self, db_ticket, monkeypatch):
+        db, db_id = db_ticket
+        customers = FakeCustomers()
+        result = _service(db, FakeZnuny(), monkeypatch, customers=customers).create(db_id)
+        assert result["customer_created"] is False
+        assert customers.calls == []
+
+    def test_address_conflict_creates_nothing(self, db_ticket, monkeypatch):
+        from services.znuny_customer_service import AddressConflict
+        db, db_id = db_ticket
+        fake = FakeZnuny(missing_customer=True)
+        conflict = AddressConflict([{"account": "6000", "closed": False, "row": "x", "znuny_url": "u"}])
+        with pytest.raises(zc.CreateBlocked, match="under another account.*6000"):
+            _service(db, fake, monkeypatch, customers=FakeCustomers(fake, error=conflict)).create(db_id)
+        assert fake.created == []
         assert not db.get_ticket_by_id(db_id).in_znuny
+
+    def test_customer_create_failure_reported(self, db_ticket, monkeypatch):
+        from services.znuny_customer_service import CustomerCreateFailed
+        db, db_id = db_ticket
+        fake = FakeZnuny(missing_customer=True)
+        err = CustomerCreateFailed("Znuny rejected the new customer user (fields: UserCustomerID).")
+        with pytest.raises(zc.CreateBlocked, match="creating it failed.*UserCustomerID"):
+            _service(db, fake, monkeypatch, customers=FakeCustomers(fake, error=err)).create(db_id)
+        assert fake.created == []
+
+    def test_still_missing_after_create_is_reported_once(self, db_ticket, monkeypatch):
+        db, db_id = db_ticket
+        fake = FakeZnuny(missing_customer=True)
+        customers = FakeCustomers(fake, sticky=True)
+        with pytest.raises(zc.CreateBlocked, match="was created, but Znuny still"):
+            _service(db, fake, monkeypatch, customers=customers).create(db_id)
+        assert len(customers.calls) == 1   # retried TicketCreate once, no loop
+        assert fake.created == []
+
+    def test_rol_missing_customer_not_created(self, isolated_db_path, monkeypatch):
+        db = Database()
+        db_id, _, _ = db.upsert_ticket(Ticket(portal="rol", ticket_id="555", account="7001",
+                                              address="BLD-01-02", ticket_type="Installation"))
+        fake = FakeZnuny(missing_customer=True)
+        customers = FakeCustomers(fake)
+        with pytest.raises(zc.CreateBlocked, match="no customer user '7001'.*portal 'rol'"):
+            _service(db, fake, monkeypatch, customers=customers).create(db_id)
+        assert customers.calls == []
 
     def test_blocked_plan_never_reaches_znuny(self, db_ticket, monkeypatch):
         db, db_id = db_ticket
@@ -327,6 +398,120 @@ class TestEndpoint:
         res = client.get(f"/tickets/{db_id}/format")
         assert res.status_code == 200
         assert "Create in Znuny" in res.text
+
+
+class TestCustomerFields:
+    """Same Add Customer User values as the TicketCreator's browser_fallback."""
+
+    def test_portal_conventions(self):
+        from services.znuny_customer_service import customer_fields
+        d = customer_fields("dhiraagu", "BB1", "Ali", "9607771234", "Addr")
+        assert d["UserEmail"] == "BB1@dhiraagu.mv" and d["UserPhone"] == "9607771234"
+        o = customer_fields("Ooredoo", "7001", "Ali", "960 7771234", "Addr")
+        assert o["UserEmail"] == "7001@ooredoo.mv" and o["UserPhone"] == "7771234"
+        m = customer_fields("medianet", "282326", "Ali", "7771234", "Addr")
+        assert m["UserEmail"] == "282326@medianet.mv"
+        assert m["UserLogin"] == m["UserFirstname"] == "282326"
+        assert m["UserLastname"] == "Ali" and m["UserCustomerID"] == "Addr"
+
+    def test_rol_unsupported(self):
+        from services.znuny_customer_service import UnsupportedProvider, customer_fields
+        with pytest.raises(UnsupportedProvider):
+            customer_fields("rol", "ROL1", "Ali", "7771234", "Addr")
+
+    def test_address_conflicts_same_provider_other_account(self):
+        from services.znuny_customer_service import conflicts_in_rows
+        rows = [
+            ("Ticket#1 » Ooredoo - New Service - BLD / Account #: 6000 / 50M", "u1"),
+            ("Ticket#2 » Ooredoo - Fault - BLD / Account #: 7001 / 50M", "u2"),       # own account
+            ("Ticket#3 » Dhiraagu - New Service - BLD / Service #: BB9/", "u3"),      # other ISP
+            ("Ticket#4 » Ooredoo - New Service - BLD / Account #: 6000 / closed", "u4"),  # same account again
+        ]
+        found = conflicts_in_rows(rows, "Ooredoo", "7001")
+        assert [(c["account"], c["znuny_url"]) for c in found] == [("6000", "u1")]
+
+    def test_plan_shows_customer_or_why_not(self):
+        plan = zc.build_plan(_ticket(address="BLD-01-02", customer_name="Fathmath Test"), _formatted())
+        assert plan.customer["UserCustomerID"] == "BLD-01-02"
+        no_addr = zc.build_plan(_ticket(address="-", customer_name="X"), _formatted())
+        assert no_addr.customer is None and "no address" in no_addr.customer_note
+        assert no_addr.can_create   # only matters if Znuny turns out to lack the customer
+
+    def test_dialog_lists_customer_values(self, client, isolated_db_path, monkeypatch):
+        db = Database()
+        db_id, _, _ = db.upsert_ticket(Ticket(portal="ooredoo", ticket_id="168001", account="7001",
+                                              address="BLD-01-02", customer_name="Fathmath Test"))
+        monkeypatch.setattr("controllers.pages.format_ticket_dump", lambda *a, **k: _formatted())
+        html = client.get(f"/tickets/{db_id}/format").text
+        assert 'id="customerPreview"' in html and "7001@ooredoo.mv" in html
+
+
+class TestSignedInAdmin:
+    """A signed-in admin (cookie from /api/admin/login) isn't asked for the
+    password again on the formatted-ticket page."""
+
+    @pytest.fixture(autouse=True)
+    def _fresh_sessions(self):
+        from services import admin_session
+        admin_session.revoke_all()
+        yield
+        admin_session.revoke_all()
+
+    def _linked_ticket(self):
+        # Already linked, so a request that gets past auth stops at the 409
+        # rule refusal and never reaches Znuny.
+        db = Database()
+        db_id, _, _ = db.upsert_ticket(Ticket(portal="ooredoo", ticket_id="1", account="7"))
+        db.update_znuny_status(db_id, True, "2026120110000123")
+        return db_id
+
+    def _login(self, client, password="admin123"):
+        return client.post("/api/admin/login", json={"password": password})
+
+    def test_cookie_replaces_password(self, client, isolated_db_path):
+        db_id = self._linked_ticket()
+        assert self._login(client).json()["success"]
+        res = client.post(f"/api/tickets/{db_id}/create-in-znuny")
+        assert res.status_code == 409
+
+    def test_no_cookie_no_password_rejected(self, client, isolated_db_path):
+        db_id = self._linked_ticket()
+        assert client.post(f"/api/tickets/{db_id}/create-in-znuny").status_code == 403
+
+    def test_failed_login_sets_no_cookie(self, client, isolated_db_path):
+        db_id = self._linked_ticket()
+        assert not self._login(client, "wrong").json()["success"]
+        assert client.post(f"/api/tickets/{db_id}/create-in-znuny").status_code == 403
+
+    def test_forged_cookie_rejected(self, client, isolated_db_path):
+        from services import admin_session
+        db_id = self._linked_ticket()
+        client.cookies.set(admin_session.COOKIE_NAME, "made-up")
+        assert client.post(f"/api/tickets/{db_id}/create-in-znuny").status_code == 403
+
+    def test_logout_revokes(self, client, isolated_db_path):
+        db_id = self._linked_ticket()
+        self._login(client)
+        client.post("/api/admin/logout")
+        assert client.post(f"/api/tickets/{db_id}/create-in-znuny").status_code == 403
+
+    def test_password_change_signs_out_other_browsers(self, client, isolated_db_path):
+        from services import admin_session
+        db_id = self._linked_ticket()
+        self._login(client)
+        other = client.cookies.get(admin_session.COOKIE_NAME)
+        client.post("/api/admin/change-password",
+                    json={"current_password": "admin123", "new_password": "newpass"})
+        assert not admin_session.is_valid(other)
+        # The browser that made the change stays signed in.
+        assert client.post(f"/api/tickets/{db_id}/create-in-znuny").status_code == 409
+
+    def test_page_knows_admin_is_signed_in(self, client, isolated_db_path):
+        db = Database()
+        db_id, _, _ = db.upsert_ticket(Ticket(portal="ooredoo", ticket_id="1", account="7"))
+        assert "let signedIn = false" in client.get(f"/tickets/{db_id}/format").text
+        self._login(client)
+        assert "let signedIn = true" in client.get(f"/tickets/{db_id}/format").text
 
 
 class TestFormatterValidationsRemoved:

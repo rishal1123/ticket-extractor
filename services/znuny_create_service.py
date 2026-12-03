@@ -11,10 +11,10 @@ called out where they apply; the main ones:
   see formatter/model/ticket_model.py), i.e. what the admin is looking at on
   the page. The TicketCreator trusts that same output as-is whenever it
   already has the New/Old Address shape (its extractor_already_relocated).
-- No FSAN-sheet gate and no browser fallback for creating a missing Znuny
-  CustomerUser -- this app has neither the FSAN database nor the Agent-UI
-  automation. A missing customer is reported back so it can be added in
-  Znuny first.
+- A missing Znuny CustomerUser is created through the Agent UI and the
+  TicketCreate retried once (services/znuny_customer_service.py, ported from
+  the TicketCreator's browser fallback), but without its FSAN-sheet gate:
+  this app has no FSAN data.
 - The duplicate check uses REST TicketSearch (routed on the Znuny this app
   syncs from), not the TicketCreator's Customer Information Center scrape.
 """
@@ -133,6 +133,10 @@ class CreatePlan:
     blockers: list = field(default_factory=list)   # reasons creation is refused
     notes: list = field(default_factory=list)      # informational, shown before confirming
     missing_fields: list = field(default_factory=list)  # required identity lines absent/empty
+    # Add Customer User form values, used only if Znuny has no customer user
+    # for the account yet; None when one can't be created (customer_note says why).
+    customer: Optional[dict] = None
+    customer_note: str = ""
 
     @property
     def can_create(self) -> bool:
@@ -292,7 +296,31 @@ def build_plan(ticket, formatted: dict) -> CreatePlan:
         "IsVisibleForCustomer": 0,
     }
     plan.dynamic_fields = [{"Name": ISP_TICKET_DYNAMIC_FIELD, "Value": ticket.ticket_id}]
+    _plan_customer(plan, ticket, body)
     return plan
+
+
+def _plan_customer(plan: CreatePlan, ticket, body: str) -> None:
+    """The customer user created if Znuny has none for this account. Same
+    inputs the TicketCreator gets from /api/external/isp-tickets: the
+    ticket's address (the CustomerID), customer name and phone."""
+    from services.znuny_customer_service import UnsupportedProvider, customer_fields
+
+    address = (getattr(ticket, "address", None) or "").strip()
+    name = (getattr(ticket, "customer_name", None) or _line_value(body, ("Customer Name",)) or "").strip()
+    phone = (_line_value(body, ("Phone",)) or "").strip()
+    try:
+        fields = customer_fields(ticket.portal, ticket.account, name, phone, address)
+    except UnsupportedProvider as e:
+        plan.customer_note = f"{e} Add the customer in Znuny by hand if it is missing."
+        return
+    if not fields["UserLogin"]:
+        return
+    if not address or not address.strip("-– "):
+        plan.customer_note = ("The ticket has no address to use as the CustomerID, so a missing "
+                              "customer user can't be created.")
+        return
+    plan.customer = fields
 
 
 def search_term_for(ticket) -> str:
@@ -319,9 +347,44 @@ def _lock_for(db_id: int) -> threading.Lock:
 
 
 class ZnunyCreateService:
-    def __init__(self, db: Database = None, znuny=None):
+    def __init__(self, db: Database = None, znuny=None, customers=None):
         self.db = db or Database()
         self._znuny = znuny
+        self._customers = customers
+
+    def _customer_creator(self, client):
+        if self._customers is None:
+            from services.znuny_customer_service import ZnunyCustomerCreator
+            login, password = client.create_credentials()
+            self._customers = ZnunyCustomerCreator(client.base_url, login, password)
+        return self._customers
+
+    def _create_customer(self, client, ticket, plan: CreatePlan) -> None:
+        """Create the missing customer user, or raise CreateBlocked saying why not."""
+        from services.znuny_customer_service import AddressConflict
+
+        account = plan.ticket["CustomerUser"]
+        if plan.customer is None:
+            raise CreateBlocked(
+                f"Znuny has no customer user '{account}'. "
+                + (plan.customer_note or "") + " Add the customer in Znuny first, then try again.")
+        try:
+            self._customer_creator(client).create(ticket.portal, plan.customer)
+        except AddressConflict as e:
+            raise CreateBlocked(
+                f"Znuny has no customer user '{account}', and it was not created: Znuny already "
+                f"has {ticket.portal} ticket(s) at this address under another account ({e}). "
+                "Check whether this is the same customer; nothing was created.")
+        except Exception as e:  # login, missing permission, form rejected, browser failure
+            logger.warning(f"Customer user create failed for {account}: {e}")
+            reason = (str(e).splitlines() or [type(e).__name__])[0]  # Playwright appends a call log
+            raise CreateBlocked(
+                f"Znuny has no customer user '{account}', and creating it failed: {reason} "
+                "Nothing was created.")
+        message = (f"Created Znuny customer user {account} (CustomerID "
+                   f"'{plan.customer['UserCustomerID']}') for {ticket.portal} {ticket.ticket_id}")
+        logger.info(message)
+        self.db.log_system("INFO", "znuny_create", message)
 
     def _client(self):
         if self._znuny is None:
@@ -375,14 +438,24 @@ class ZnunyCreateService:
                     f"Znuny already has a ticket for {ticket.portal} {term}: #{numbers} "
                     f"({first.get('href')}). It has been linked; nothing was created.")
 
+            customer_created = False
             try:
-                result = client.create_ticket(plan.ticket, plan.article, plan.dynamic_fields)
+                try:
+                    result = client.create_ticket(plan.ticket, plan.article, plan.dynamic_fields)
+                except ZnunyCustomerNotFound:
+                    # REST can't create a customer user: do it in the Agent UI,
+                    # then retry once (the TicketCreator's _create_with_fallback).
+                    self._create_customer(client, ticket, plan)
+                    customer_created = True
+                    result = client.create_ticket(plan.ticket, plan.article, plan.dynamic_fields)
             except ZnunyCustomerNotFound:
                 raise CreateBlocked(
-                    f"Znuny has no customer user '{plan.ticket['CustomerUser']}'. Add the customer "
-                    "in Znuny first, then try again.")
+                    f"The customer user '{plan.ticket['CustomerUser']}' was created, but Znuny still "
+                    "doesn't accept it for the ticket. Nothing else was created; check the customer "
+                    "in Znuny.")
             except ZnunyAPIError as e:
-                raise CreateBlocked(f"Znuny refused the ticket: {e}")
+                extra = " (the customer user was created)" if customer_created else ""
+                raise CreateBlocked(f"Znuny refused the ticket{extra}: {e}")
 
             number = str(result.get("TicketNumber") or "")
             url = client.zoom_url(str(result["TicketID"]))
@@ -397,6 +470,6 @@ class ZnunyCreateService:
             logger.info(message)
             self.db.log_system("INFO", "znuny_create", message, url)
             return {"ticket_number": number, "ticket_id": str(result["TicketID"]),
-                    "url": url, "type": plan.type_name}
+                    "url": url, "type": plan.type_name, "customer_created": customer_created}
         finally:
             lock.release()

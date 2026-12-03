@@ -143,13 +143,36 @@
                 <pre class="block mb-3">{{ plan.ticket.Title }}</pre>
                 <div class="small fw-semibold mb-1">Article (Phone, internal note)</div>
                 <pre class="block mb-3">{{ plan.article.Body }}</pre>
+                <div class="small fw-semibold mb-1">If Znuny has no customer user {{ plan.ticket.CustomerUser }}</div>
+                {% if plan.customer %}
+                <p class="small text-body-secondary mb-1">
+                    It is created first with these values, then the ticket. It is not created if Znuny already has a
+                    {{ meta.portal|capitalize }} ticket at this address under a different account.
+                </p>
+                <table class="table table-sm mb-3" id="customerPreview">
+                    <tbody>
+                        <tr><th class="w-25">Login</th><td>{{ plan.customer.UserLogin }}</td></tr>
+                        <tr><th>First / last name</th><td>{{ plan.customer.UserFirstname }} / {{ plan.customer.UserLastname or '—' }}</td></tr>
+                        <tr><th>Email</th><td>{{ plan.customer.UserEmail }}</td></tr>
+                        <tr><th>Phone</th><td>{{ plan.customer.UserPhone or '—' }}</td></tr>
+                        <tr><th>CustomerID</th><td>{{ plan.customer.UserCustomerID }}</td></tr>
+                    </tbody>
+                </table>
+                {% else %}
+                <p class="small text-body-secondary mb-3">{{ plan.customer_note or 'It can’t be created automatically.' }} The ticket is then not created.</p>
+                {% endif %}
                 {% endif %}
                 {% if plan.can_create %}
                 <p class="small text-body-secondary mb-2">
                     Znuny is searched for an existing ticket with this ID first; if one exists it is linked instead of creating a duplicate.
                 </p>
-                <label for="adminPassword" class="form-label small fw-semibold">Admin password</label>
-                <input type="password" class="form-control" id="adminPassword" autocomplete="current-password">
+                <div id="adminPasswordGroup" {% if admin_signed_in %}hidden{% endif %}>
+                    <label for="adminPassword" class="form-label small fw-semibold">Admin password</label>
+                    <input type="password" class="form-control" id="adminPassword" autocomplete="current-password">
+                </div>
+                {% if admin_signed_in %}
+                <p class="small mb-0" id="signedInNote"><i class="bi bi-shield-check me-1"></i>Signed in as admin.</p>
+                {% endif %}
                 <div class="text-danger small mt-2" id="createError" role="alert"></div>
                 {% endif %}
             </div>
@@ -172,14 +195,18 @@
     if (!confirmBtn || !pwd) return;
     const errBox = document.getElementById('createError');
     const relocation = {{ 'null' if relocation_param is none else ('true' if relocation_param else 'false') }};
+    // Signed-in admins skip the password; if their sign-in has lapsed (e.g.
+    // the server restarted) a 403 brings the password box back.
+    let signedIn = {{ 'true' if admin_signed_in else 'false' }};
+    const pwdGroup = document.getElementById('adminPasswordGroup');
 
     document.getElementById('createZnunyModal')
-        .addEventListener('shown.bs.modal', () => pwd.focus());
+        .addEventListener('shown.bs.modal', () => (signedIn ? confirmBtn : pwd).focus());
     pwd.addEventListener('keydown', e => { if (e.key === 'Enter') confirmBtn.click(); });
 
     confirmBtn.addEventListener('click', async () => {
         errBox.textContent = '';
-        if (!pwd.value) { errBox.textContent = 'Enter the admin password.'; return; }
+        if (!signedIn && !pwd.value) { errBox.textContent = 'Enter the admin password.'; return; }
         confirmBtn.disabled = true;
         confirmBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Creating…';
         const qs = relocation === null ? '' : `?relocation=${relocation}`;
@@ -187,7 +214,8 @@
         let res;
         try {
             res = await fetch(`/api/tickets/{{ db_id }}/create-in-znuny${qs}`, {
-                method: 'POST', headers: { 'X-Admin-Password': pwd.value }, cache: 'no-store'
+                method: 'POST', cache: 'no-store', credentials: 'same-origin',
+                headers: signedIn ? {} : { 'X-Admin-Password': pwd.value }
             });
             data = await res.json().catch(() => ({}));
         } catch (e) {
@@ -201,12 +229,18 @@
             link.href = data.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
             link.textContent = `#${data.ticket_number}`;
             box.className = 'alert alert-success py-2';
-            box.append('Created Znuny ticket ', link, ` (${data.type}).`);
+            box.append('Created Znuny ticket ', link, ` (${data.type})`
+                + (data.customer_created ? ', and its new customer user.' : '.'));
             document.getElementById('createZnunyBtn')?.remove();
             return;
         }
         if (res && res.status === 403) {
-            errBox.textContent = 'Wrong admin password.';
+            errBox.textContent = signedIn
+                ? 'Your admin sign-in has expired. Enter the admin password.'
+                : 'Wrong admin password.';
+            signedIn = false;
+            pwdGroup.hidden = false;
+            document.getElementById('signedInNote')?.remove();
             confirmBtn.disabled = false;
             pwd.select();
             return;

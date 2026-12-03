@@ -1143,9 +1143,12 @@ function showAdminContent() {
     refreshInterval = setInterval(refreshAll, 30000);
 }
 
-function adminLogout() {
+async function adminLogout() {
     sessionStorage.removeItem('adminLoggedIn');
     clearInterval(refreshInterval);
+    // Also drop the server-side sign-in cookie other tabs rely on
+    // (formatted-ticket page's Create in Znuny).
+    try { await fetch('/api/admin/logout', { method: 'POST' }); } catch (e) { /* still log out locally */ }
     window.location.href = '/login';
 }
 

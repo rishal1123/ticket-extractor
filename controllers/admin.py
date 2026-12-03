@@ -14,6 +14,7 @@ from typing import Optional
 from database import Database, now_maldives
 from services import StatsService, BackupService, StaffMergeService
 from services.scheduler_service import get_scheduler
+from services import admin_session
 from config import Config
 from utils.logger import get_logger
 from .dependencies import (
@@ -234,9 +235,23 @@ async def admin_login(request: Request, db: Database = Depends(get_db)):
     stored_password = db.get_setting("admin_password", "admin123")
 
     if password == stored_password:
-        return JSONResponse(content=success_response("Login successful"))
+        response = JSONResponse(content=success_response("Login successful"))
+        # Lets pages opened in their own tab (the formatted-ticket page's
+        # Create in Znuny) recognise the signed-in admin -- see
+        # services/admin_session.py.
+        admin_session.set_cookie(response, admin_session.issue())
+        return response
     else:
         return JSONResponse(content={"success": False, "message": "Invalid password"})
+
+
+@router.post("/logout")
+async def admin_logout(request: Request):
+    """Forget this browser's admin sign-in cookie."""
+    admin_session.revoke(request.cookies.get(admin_session.COOKIE_NAME))
+    response = JSONResponse(content=success_response("Logged out"))
+    admin_session.clear_cookie(response)
+    return response
 
 
 @router.post("/change-password")
@@ -256,8 +271,13 @@ async def change_admin_password(request: Request, db: Database = Depends(get_db)
         return JSONResponse(content={"success": False, "message": "Password must be at least 4 characters"})
 
     db.set_setting("admin_password", new_password, "Password for admin panel access")
+    # A password change signs out every other browser's cookie; this one gets
+    # a fresh token so the admin making the change stays signed in.
+    admin_session.revoke_all()
     logger.info("Admin password changed")
-    return JSONResponse(content=success_response("Password changed successfully"))
+    response = JSONResponse(content=success_response("Password changed successfully"))
+    admin_session.set_cookie(response, admin_session.issue())
+    return response
 
 
 @router.get("/download-db")

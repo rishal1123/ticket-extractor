@@ -13,6 +13,7 @@ from config import Config, APP_VERSION
 from database import Database
 from utils.ticket_formatter import format_ticket_dump, manual_from_ticket
 from services.znuny_create_service import build_plan
+from services import admin_session
 
 router = APIRouter()
 
@@ -85,10 +86,14 @@ async def ticket_format_page(request: Request, ticket_id: int, relocation: Optio
     create_as = (Config.get_znuny_create_username()
                  if Config.get_znuny_create_username() and Config.get_znuny_create_password()
                  else Config.get_znuny_username())
+    # A signed-in admin (cookie set by /api/admin/login) isn't asked for the
+    # password again; the create endpoint checks the same cookie.
+    admin_signed_in = admin_session.is_valid(request.cookies.get(admin_session.COOKIE_NAME))
     return templates.TemplateResponse(
         "ticket_format.html",
         {"request": request, "result": result, "meta": meta, "db_id": ticket_id,
-         "plan": plan, "relocation_param": relocation, "create_as": create_as}
+         "plan": plan, "relocation_param": relocation, "create_as": create_as,
+         "admin_signed_in": admin_signed_in}
     )
 
 
