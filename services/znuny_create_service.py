@@ -128,6 +128,7 @@ class CreatePlan:
     ticket: dict = field(default_factory=dict)
     article: dict = field(default_factory=dict)
     dynamic_fields: list = field(default_factory=list)
+    body: str = ""        # the article as plain text; article["Body"] is its HTML
     type_name: str = ""
     relocation: bool = False
     blockers: list = field(default_factory=list)   # reasons creation is refused
@@ -146,6 +147,14 @@ class CreatePlan:
 # --------------------------------------------------------------------------- #
 # Rules (pure)
 # --------------------------------------------------------------------------- #
+def article_html(body: str) -> str:
+    """The article body as HTML, like the NOC's hand-made tickets: the
+    "{ISP} - {Type}" heading in bold, URLs clickable, everything escaped.
+    Same renderer as the format page's Copy button."""
+    from formatter.services.clipboard import text_to_html
+    return text_to_html(body, bold_lines=1)
+
+
 def resolve_type(ticket_type: Optional[str], relocation: bool) -> str:
     """Znuny Type for a ticket.
 
@@ -287,10 +296,11 @@ def build_plan(ticket, formatted: dict) -> CreatePlan:
         "Service": SERVICE_NAME,
         "SLA": SLA_NAME,
     }
+    plan.body = body
     plan.article = {
         "Subject": title,
-        "Body": body,
-        "ContentType": "text/plain; charset=utf8",
+        "Body": article_html(body),
+        "ContentType": "text/html; charset=utf8",
         "CommunicationChannel": "Phone",
         "SenderType": "agent",
         "IsVisibleForCustomer": 0,

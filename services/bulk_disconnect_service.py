@@ -27,6 +27,7 @@ to Customer Users; the close note only claims it when it actually happened.
 
 from __future__ import annotations
 
+import html
 import io
 import re
 import threading
@@ -158,6 +159,21 @@ def same_code(a: str, b: str) -> bool:
 # --------------------------------------------------------------------------- #
 # Ticket text (pure) -- shaped like the NOC's hand-made Disconnect tickets
 # --------------------------------------------------------------------------- #
+# Articles are HTML, like the hand-made ones (bold heading, bold port number).
+HTML_CONTENT_TYPE = "text/html; charset=utf8"
+
+
+def _html_body(lines: list) -> str:
+    """Lines that are already HTML (values escaped, markup intended), joined
+    the way Znuny's rich-text editor writes them."""
+    return "<br />\n".join(lines)
+
+
+def html_to_text(body: str) -> str:
+    """Plain-text form of an article body."""
+    return html.unescape(re.sub(r"<[^>]+>", "", body.replace("<br />\n", "\n")))
+
+
 def build_ticket(row: dict, customer: dict, isp: str, report_name: str) -> tuple[dict, dict]:
     """(Ticket, first Article) for TicketCreate."""
     from services.znuny_create_service import PORTAL_QUEUE, PRIORITY_ID, SERVICE_NAME, SLA_NAME
@@ -169,15 +185,16 @@ def build_ticket(row: dict, customer: dict, isp: str, report_name: str) -> tuple
     title = f"{isp_name} - Bulk Disconnect - {ont} / {label}: {login}"
     if isp != "medianet" and names:
         title += f" / {names[0]}"
-    body = "\n".join([
-        f"{isp_name} - Disconnect",
-        f"{label} : {login}",
-        f"Address: {ont}",
-        f"Customer Name: {customer.get('last_name') or ''}",
-        f"Phone : {customer.get('phone') or ''}",
-        f"HDC ONT Port: {ports_of(row)}",
-        f"Services Removed: {', '.join(names)}",
-        f"Disconnect Reason: Bulk disconnection, services removed from SMx ({report_name})",
+    e = html.escape
+    body = _html_body([
+        f"<strong>{e(isp_name)} - Disconnect</strong>",
+        f"{e(label)} : {e(login)}",
+        f"Address: {e(ont)}",
+        f"Customer Name: {e(customer.get('last_name') or '')}",
+        f"Phone : {e(customer.get('phone') or '')}",
+        f"HDC ONT Port: {e(ports_of(row))}",
+        f"Services Removed: {e(', '.join(names))}",
+        f"Disconnect Reason: Bulk disconnection, services removed from SMx ({e(report_name)})",
     ])
     ticket = {
         "Title": title,
@@ -192,7 +209,7 @@ def build_ticket(row: dict, customer: dict, isp: str, report_name: str) -> tuple
     article = {
         "Subject": title,
         "Body": body,
-        "ContentType": "text/plain; charset=utf8",
+        "ContentType": HTML_CONTENT_TYPE,
         "CommunicationChannel": "Phone",
         "SenderType": "customer",
         "IsVisibleForCustomer": 1,
@@ -204,23 +221,24 @@ def build_ticket(row: dict, customer: dict, isp: str, report_name: str) -> tuple
 
 
 def close_article(row: dict, login: str, invalidated: bool) -> dict:
-    ont = row["ONTID"]
+    e = html.escape
+    ont = e(row["ONTID"])
     removed = "Configuration removed from SMX"
     if invalidated:
-        removed += f' and Customer User Valid Changed to\n"{INVALID_VALIDITY}"'
-    body = "\n".join([
-        "Disconnect - Configured - Closed",
+        removed += f' and Customer User Valid Changed to "{INVALID_VALIDITY}"'
+    body = _html_body([
+        "<strong>Disconnect - Configured - Closed</strong>",
         f"Address: {ont}",
-        f"Service # : {login}",
+        f"Service # : {e(login)}",
         "",
-        f"Configurations Removed from HDC ONT Port {ports_of(row)} on {ont}.",
+        f"Configurations Removed from HDC ONT Port <strong>{e(ports_of(row))}</strong> on {ont}.",
         "",
         removed + ".",
     ])
     return {
         "Subject": CLOSE_SUBJECT,
         "Body": body,
-        "ContentType": "text/plain; charset=utf8",
+        "ContentType": HTML_CONTENT_TYPE,
         "CommunicationChannel": "Internal",
         "SenderType": "agent",
         "IsVisibleForCustomer": 1,

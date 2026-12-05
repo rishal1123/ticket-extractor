@@ -4,7 +4,9 @@ The rules mirror the Znuny_API_TicketCreator project's ticket_fields.py and
 approve flow; these pin them so the two can't silently drift.
 """
 
+import html
 import json
+import re
 from types import SimpleNamespace
 
 import httpx
@@ -106,14 +108,27 @@ class TestBuildPlan:
         assert plan.article["CommunicationChannel"] == "Phone"
         assert plan.article["SenderType"] == "agent"
         assert plan.article["IsVisibleForCustomer"] == 0
-        assert "ONT Contract Status" not in plan.article["Body"]
+        assert "ONT Contract Status" not in plan.body
         assert plan.dynamic_fields == [{"Name": "ISPTicket", "Value": "168001"}]
 
     def test_heading_follows_type(self):
         plan = zc.build_plan(_ticket(ticket_type="Fault"), _formatted())
         assert plan.ticket["Type"] == "Fault"
         assert plan.ticket["Title"].startswith("Ooredoo - Fault - ")
-        assert plan.article["Body"].startswith("Ooredoo - Fault\n")
+        assert plan.body.startswith("Ooredoo - Fault\n")
+
+    def test_article_is_html_with_bold_heading_and_links(self):
+        plan = zc.build_plan(_ticket(), _formatted())
+        body = plan.article["Body"]
+        assert plan.article["ContentType"].startswith("text/html")
+        assert body.startswith("<div><b>Ooredoo - New Service</b><br>")
+        assert body.count("<b>") == 1                      # only the heading
+        for url in re.findall(r"https?://\S+", plan.body):
+            assert f'<a href="{html.escape(url)}">' in body
+
+    def test_article_html_escapes_values(self):
+        out = zc.article_html("Ooredoo - New Service\nCustomer Name: <b>x</b> & co")
+        assert "&lt;b&gt;x&lt;/b&gt; &amp; co" in out and out.count("<b>") == 1
 
     def test_portal_relocation_without_nocbot_is_new_service_with_note(self):
         plan = zc.build_plan(_ticket(ticket_type="Relocation"), _formatted())
@@ -127,8 +142,8 @@ class TestBuildPlan:
         assert plan.can_create
         assert plan.ticket["Type"] == "Relocation"
         assert plan.ticket["Title"].startswith("Ooredoo - Relocation - ")
-        assert "<enter" not in plan.article["Body"]
-        assert "Old SVLAN | CVLAN : \n" in plan.article["Body"]
+        assert "<enter" not in plan.body
+        assert "Old SVLAN | CVLAN : \n" in plan.body
         assert any("Old SVLAN | CVLAN" in n for n in plan.notes)
 
     def test_relocation_without_old_address_blocked(self):

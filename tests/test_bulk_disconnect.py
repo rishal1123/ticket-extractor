@@ -247,7 +247,10 @@ class TestExecute:
         assert article["From"] == '"40098164 Abdulla Arif" <40098164@ooredoo.mv>'
         tid, close = lookup.closed[0]
         assert tid == "9001" and close["Subject"] == "Close - Configured - Disconnect"
-        assert "Configurations Removed from HDC ONT Port 4 on H11-14-11." in close["Body"]
+        assert "Configurations Removed from HDC ONT Port <strong>4</strong> on H11-14-11." in close["Body"]
+        assert close["Body"].startswith("<strong>Disconnect - Configured - Closed</strong><br />")
+        assert close["ContentType"].startswith("text/html") and article["ContentType"].startswith("text/html")
+        assert article["Body"].startswith("<strong>Ooredoo - Disconnect</strong><br />")
         assert "invalid-temporarily" not in close["Body"]       # not claimed when not done
         assert lookup.invalidated == []
 
@@ -459,3 +462,13 @@ class TestClientCalls:
         c = self._client(lambda r: httpx.Response(500))
         with pytest.raises(ZnunyAPIError):
             c.tickets_for_customer_user("x")
+
+
+def test_article_values_are_html_escaped():
+    row = {"ONTID": "H<1>", "Services": "g1: Dhiraagu_A&B", "Port status": "g1 down"}
+    cust = {"login": "4010", "last_name": "<script>x</script>", "phone": "1", "email": "4010@dhiraagu.mv"}
+    _, article = bd.build_ticket(row, cust, "dhiraagu", "r.xlsx")
+    assert "<script>" not in article["Body"] and "&lt;script&gt;" in article["Body"]
+    assert "Dhiraagu_A&amp;B" in article["Body"] and "H&lt;1&gt;" in article["Body"]
+    text = bd.html_to_text(article["Body"])
+    assert text.splitlines()[0] == "Dhiraagu - Disconnect" and "Customer Name: <script>x</script>" in text

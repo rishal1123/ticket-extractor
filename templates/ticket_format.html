@@ -29,13 +29,14 @@
         }
         body { background: var(--body-bg); padding: 1.25rem; }
         .wrap { max-width: 820px; margin: 0 auto; }
-        pre.block {
+        pre.block, div.block {
             background: var(--block-bg); border: 1px solid var(--block-border); border-radius: 8px;
             padding: 1rem; white-space: pre-wrap; word-break: break-word;
             font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
             font-size: 0.9rem; line-height: 1.5;
         }
         pre.block .heading { font-weight: 700; }
+        div.block { white-space: normal; }
     </style>
 </head>
 <body>
@@ -154,7 +155,8 @@
                 <div class="small fw-semibold mb-1">Title</div>
                 <pre class="block mb-3">{{ plan.ticket.Title }}</pre>
                 <div class="small fw-semibold mb-1">Article (Phone, internal note)</div>
-                <pre class="block mb-3">{{ plan.article.Body }}</pre>
+                {# article_html escapes every value, so the HTML is safe to render #}
+                <div class="block mb-3">{{ plan.article.Body|safe }}</div>
                 <div class="small fw-semibold mb-1">If Znuny has no customer user {{ plan.ticket.CustomerUser }}</div>
                 {% if plan.customer %}
                 <p class="small text-body-secondary mb-1">

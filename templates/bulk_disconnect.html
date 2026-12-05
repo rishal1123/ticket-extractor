@@ -6,7 +6,7 @@
 {% block nav_title_short %}Bulk Disconnect{% endblock %}
 
 {% block extra_css %}
-    .bd-preview { white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    .bd-preview { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
                   font-size: 0.82rem; background: var(--subtle-bg); border: 1px solid var(--border-color);
                   border-radius: 6px; padding: .5rem .75rem; margin: .35rem 0 0; }
     #bdTable td { vertical-align: top; }
@@ -142,7 +142,7 @@
                 ? `<span class="badge bg-success">Ready</span>` +
                   (r.notes.length ? `<ul class="reasons small mt-1">${r.notes.map(n => `<li>${escapeHtml(n)}</li>`).join('')}</ul>` : '') +
                   `<details class="small mt-1"><summary>Ticket preview</summary><div class="bd-preview">${escapeHtml(r.title)}</div>` +
-                  `<div class="bd-preview">${escapeHtml(r.body)}</div></details>`
+                  `<div class="bd-preview">${r.body}</div></details>`
                 : `<span class="badge bg-danger">Blocked</span><ul class="reasons small mt-1">${r.blockers.map(b => `<li>${escapeHtml(b)}</li>`).join('')}</ul>`;
             return `<tr>
                 <td><input type="checkbox" class="form-check-input bd-row" data-index="${i}" ${ok ? '' : 'disabled'} aria-label="Select ${escapeHtml(r.ONTID)}"></td>
