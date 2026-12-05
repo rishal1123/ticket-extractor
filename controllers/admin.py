@@ -2,11 +2,12 @@
 Admin Controller - Handles admin panel routes.
 """
 
+import hmac
 import os
 import secrets
 import tempfile
 
-from fastapi import APIRouter, HTTPException, Query, Request, Depends, Header
+from fastapi import APIRouter, HTTPException, Query, Request, Depends, Header, UploadFile, File
 from fastapi.responses import JSONResponse, FileResponse
 from starlette.background import BackgroundTask
 from typing import Optional
@@ -512,3 +513,65 @@ async def get_report_portal_stats(
     """Get ticket statistics by portal for reporting."""
     stats = db.get_report_portal_stats(date_filter.date_from, date_filter.date_to)
     return JSONResponse(content=stats)
+
+
+# =============================================================================
+# Bulk disconnection tickets (from an SMx bulk-delete report)
+# =============================================================================
+
+def _require_admin(request: Request, x_admin_password: str, db: Database) -> None:
+    """Signed-in admin (admin_session cookie) or the admin password header."""
+    if admin_session.is_valid(request.cookies.get(admin_session.COOKIE_NAME)):
+        return
+    if x_admin_password and hmac.compare_digest(
+            x_admin_password.encode(), (db.get_setting("admin_password", "admin123") or "").encode()):
+        return
+    raise HTTPException(status_code=403, detail="Admin sign-in required")
+
+
+@router.post("/bulk-disconnect/check")
+async def bulk_disconnect_check(request: Request, file: UploadFile = File(...),
+                                x_admin_password: str = Header(default=""),
+                                db: Database = Depends(get_db)):
+    """Step 1, read-only: parse an SMx bulk-delete report and check every row
+    against Znuny. Returns a job id; nothing is created."""
+    from services.bulk_disconnect_service import BulkDisconnectError, get_jobs, parse_report
+    _require_admin(request, x_admin_password, db)
+    data = await file.read()
+    try:
+        rows = parse_report(data)
+    except BulkDisconnectError as e:
+        return JSONResponse(status_code=400, content={"success": False, "message": str(e)})
+    name = os.path.basename(file.filename or "report.xlsx")[:120]
+    job = get_jobs().start_check(rows, name)
+    return {"success": True, "job_id": job["id"]}
+
+
+@router.get("/bulk-disconnect/jobs/{job_id}")
+async def bulk_disconnect_job(job_id: str, request: Request, x_admin_password: str = Header(default=""),
+                              db: Database = Depends(get_db)):
+    from services.bulk_disconnect_service import get_jobs
+    _require_admin(request, x_admin_password, db)
+    job = get_jobs().get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found or expired")
+    return job
+
+
+@router.post("/bulk-disconnect/execute")
+async def bulk_disconnect_execute(request: Request, x_admin_password: str = Header(default=""),
+                                  db: Database = Depends(get_db)):
+    """Step 2: create and close Disconnect tickets for the rows the admin
+    approved on a finished check. Each row is re-checked live first."""
+    from services.bulk_disconnect_service import BulkDisconnectError, get_jobs
+    _require_admin(request, x_admin_password, db)
+    data = await request.json()
+    rows = data.get("rows") or []
+    if data.get("confirm_count") != len(rows):
+        return JSONResponse(status_code=400, content={"success": False,
+                                                      "message": "Confirmation doesn't match the selection."})
+    try:
+        job = get_jobs().start_execute(str(data.get("check_id") or ""), rows, bool(data.get("invalidate")))
+    except (BulkDisconnectError, ValueError, TypeError) as e:
+        return JSONResponse(status_code=409, content={"success": False, "message": str(e)})
+    return {"success": True, "job_id": job["id"]}

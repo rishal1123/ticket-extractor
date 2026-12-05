@@ -420,6 +420,7 @@ HTTP route handlers with dependency injection:
 - `/znuny-tickets` - Znuny-only tickets (orphan tickets not linked to ISP portals)
 - `/reports` - Reports with date-filtered statistics (Today, Yesterday, 7 Days, 30 Days)
 - `/admin` - Admin panel with Status, Staff Management & Config tabs
+- `/admin/bulk-disconnect` - Bulk Disconnect tickets from an SMx bulk-delete report (admin)
 - `/login` - Admin login page
 
 **Core API Endpoints:**
@@ -462,6 +463,9 @@ HTTP route handlers with dependency injection:
 | `/api/admin/trigger-extraction` | POST | Manually trigger extraction |
 | `/api/admin/login` | POST | Admin authentication (also sets the `admin_session` cookie) |
 | `/api/admin/logout` | POST | Revoke this browser's `admin_session` cookie |
+| `/api/admin/bulk-disconnect/check` | POST | Upload an SMx bulk-delete report; starts the read-only check job |
+| `/api/admin/bulk-disconnect/jobs/{id}` | GET | Check/execute job status and rows |
+| `/api/admin/bulk-disconnect/execute` | POST | `{check_id, rows, confirm_count, invalidate}`: create + close the approved rows |
 | `/api/admin/session` | GET | `{signed_in}`: is this browser's `admin_session` cookie valid |
 | `/api/admin/change-password` | POST | Change admin password |
 | `/api/admin/login-summary` | GET | Portal login statistics |
@@ -597,6 +601,23 @@ operating_hours_enabled, operating_hours_start, operating_hours_end
 - A per-ticket lock stops a double-click from creating two tickets. On success the ticket is linked (`in_znuny`, number, zoom URL, `znuny_created_at`) and the sync fills in creator/articles.
 - Not ported: the TicketCreator's FSAN-sheet gate (this app has no FSAN DB) and its Agent-UI Customer-Information-Center duplicate-ticket scrape (the REST duplicate check above replaces it).
 - Tickets are created on the Znuny this app is configured for (`cfg_ZNUNY_URL`). The agent account comes from **Admin → Config → Znuny Ticket Creation** (`cfg_ZNUNY_CREATE_USERNAME` / `cfg_ZNUNY_CREATE_PASSWORD`). When either field is blank it falls back to the Znuny API account (`ZnunyClient.create_credentials()`). Only TicketCreate uses the creation account; the duplicate search and all sync reads stay on the API account. Whichever account is used needs create permission on the OAN service/queues. The create dialog shows which account it will use ("Created as").
+
+### Bulk Disconnection tickets (`/admin/bulk-disconnect`)
+
+Creates and closes Znuny **Disconnect** tickets from an SMxCreator bulk-delete report (`bulk-delete-YYYYMMDD-HHMMSS-<id>.xlsx`, sheet `Status`: ONTID, PortDescription, Compared as, Status, Port status, Services, Details). Admin only: the page redirects to `/login` without a valid `admin_session` cookie, and every endpoint returns 403 without that cookie or a correct `X-Admin-Password`. Linked from the Admin tabs. Code: `services/bulk_disconnect_service.py`, endpoints in `controllers/admin.py`, page `templates/bulk_disconnect.html`.
+
+- **Two steps, never one.** *Check* only reads Znuny. *Execute* covers only the rows the admin ticked, after a confirm dialog that shows the count. Each row is re-checked live right before its ticket is created. A check can be executed once, and only one run happens at a time. Jobs run in a background thread and the page polls `GET /api/admin/bulk-disconnect/jobs/{id}`; they are in memory and expire after 6h.
+- **Per row:** SMx `Status` must be `deleted`. Customer user = `Compared as` (the port description without a prefix SMx removed, e.g. Medianet `M-`), else `PortDescription`. ISP = the services' name prefix (`Dhiraagu_`, `Ooredoo_`, `Medianet_`, `ROL_`); several ISPs on one row block it.
+- **Blocking checks:** the customer user must exist in Znuny, and its **CustomerID must equal the ONT ID**. In this Znuny, CustomerID is the ONT/address code; the comparison ignores case and spaces. A customer user whose email is another ISP's domain is blocked. So is one that already has a Disconnect ticket from the last 30 days (`ZnunyClient.tickets_for_customer_user`), or that appears twice in the report.
+- **Customer lookup** uses Agent-UI pages any agent can open (Playwright, `ZnunyAgentUI`): `AgentCustomerUserInformationCenter` gives name, email, phone and CustomerID (`parse_customer_info_text`). `AgentCustomerSearch` only lists *valid* customer users, so an existing login it doesn't return is invalid. That is shown as a note, not a blocker.
+- **The ticket mirrors the NOC's hand-made Disconnect tickets** (checked against ~400 live ones, Dec 2026):
+  - Fields: Type `Disconnect`, ISP queue, OAN / Residential Normal, PriorityID 3, CustomerUser = login.
+  - Title: `{ISP} - Bulk Disconnect - {ONT} / {Service #|Account #}: {login}`, plus the first service name for non-Medianet ISPs.
+  - First article: Phone, sender customer, `From` the customer user.
+  - It is then closed with `PATCH /Ticket/:id` (TicketUpdate, `ZnunyClient.update_ticket`, creation account): State `Closed Successful` plus the internal `Close - Configured - Disconnect` note.
+- **Optional `invalid-temporarily`.** The standard close note says the customer user's Valid was changed. That needs an agent with admin access to Customer Users (`set_customer_user_valid`); `extractionbot` doesn't have it, so the option is disabled for that account. The close note only claims the change when it actually happened. The note also leaves out the hand-made notes' "Updated in Service Provider Portal", because this doesn't touch the ISP portals.
+- **Results:** `closed`, `skipped` (the re-check blocked it), `failed` (TicketCreate refused) or `not_closed` (created but the close failed; the ticket link is shown so it can be closed by hand). Each one is written to `system_logs` (source `bulk_disconnect`).
+- The old `Batch Disconnection` Type, a single roll-up ticket per billing batch, is not used; current practice is one `Disconnect` ticket per customer.
 
 ## Important Timestamps
 

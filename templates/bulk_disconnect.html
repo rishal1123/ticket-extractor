@@ -1,0 +1,273 @@
+{% extends "base.html" %}
+
+{% block title %}Bulk Disconnection - Ticket Extractor{% endblock %}
+{% block nav_icon %}plug{% endblock %}
+{% block nav_title %}Bulk Disconnection Tickets{% endblock %}
+{% block nav_title_short %}Bulk Disconnect{% endblock %}
+
+{% block extra_css %}
+    .bd-preview { white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                  font-size: 0.82rem; background: var(--subtle-bg); border: 1px solid var(--border-color);
+                  border-radius: 6px; padding: .5rem .75rem; margin: .35rem 0 0; }
+    #bdTable td { vertical-align: top; }
+    #bdTable .reasons { margin: 0; padding-left: 1.1rem; }
+{% endblock %}
+
+{% block content %}
+<div class="card mt-3">
+    <div class="card-body">
+        <h6 class="card-title mb-1"><i class="bi bi-file-earmark-spreadsheet me-1"></i>1. Check an SMx bulk-delete report</h6>
+        <p class="small text-body-secondary mb-2">
+            Upload the <code>bulk-delete-….xlsx</code> report from SMxCreator. For each <strong>deleted</strong> row,
+            the port description is the Znuny customer user. It must exist in Znuny, its CustomerID (address) must be
+            the row's ONT ID, and it must not already have a Disconnect ticket from the last 30 days.
+            This step only reads from Znuny.
+        </p>
+        <form id="bdUploadForm" class="d-flex flex-wrap gap-2 align-items-center">
+            <input type="file" class="form-control form-control-sm" style="max-width: 420px" id="bdFile" accept=".xlsx" required>
+            <button type="submit" class="btn btn-primary btn-sm" id="bdCheckBtn"><i class="bi bi-search me-1"></i>Check report</button>
+        </form>
+        <div id="bdProgress" class="mt-3" hidden>
+            <div class="small mb-1" id="bdProgressText">Checking…</div>
+            <div class="progress" style="height: 6px"><div class="progress-bar" id="bdProgressBar" style="width: 0%"></div></div>
+        </div>
+        <div id="bdError" class="alert alert-danger py-2 mt-3" role="alert" hidden></div>
+    </div>
+</div>
+
+<div class="card mt-3" id="bdCheckCard" hidden>
+    <div class="card-body">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+            <h6 class="mb-0"><i class="bi bi-list-check me-1"></i>2. Review and approve</h6>
+            <div class="small" id="bdSummary"></div>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-2" id="bdTable">
+                <thead>
+                    <tr>
+                        <th style="width: 2rem"><input type="checkbox" class="form-check-input" id="bdSelectAll" title="Select every ready row"></th>
+                        <th>ONT ID</th>
+                        <th>Customer user</th>
+                        <th>ISP</th>
+                        <th>In Znuny</th>
+                        <th>Check</th>
+                    </tr>
+                </thead>
+                <tbody></tbody>
+            </table>
+        </div>
+        <div class="form-check mb-3">
+            <input class="form-check-input" type="checkbox" id="bdInvalidate">
+            <label class="form-check-label" for="bdInvalidate">
+                Also set each customer user to <code>invalid-temporarily</code> (the standard close note says this is done)
+            </label>
+            <div class="small text-body-secondary" id="bdInvalidateHelp"></div>
+        </div>
+        <button class="btn btn-danger btn-sm" id="bdExecuteBtn" disabled data-bs-toggle="modal" data-bs-target="#bdConfirmModal">
+            <i class="bi bi-plug me-1"></i>Create &amp; close <span id="bdSelCount">0</span> Disconnect ticket(s)
+        </button>
+    </div>
+</div>
+
+<div class="card mt-3" id="bdResultCard" hidden>
+    <div class="card-body">
+        <h6 class="mb-2"><i class="bi bi-clipboard-check me-1"></i>3. Result</h6>
+        <div id="bdResultProgress" class="small mb-2"></div>
+        <div class="table-responsive">
+            <table class="table table-sm mb-0" id="bdResultTable">
+                <thead><tr><th>ONT ID</th><th>Customer user</th><th>Result</th><th>Ticket</th><th>Details</th></tr></thead>
+                <tbody></tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_html %}
+<div class="modal fade" id="bdConfirmModal" tabindex="-1" aria-labelledby="bdConfirmTitle" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="bdConfirmTitle"><i class="bi bi-exclamation-triangle me-1"></i>Create in Znuny?</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body" id="bdConfirmBody"></div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="button" class="btn btn-danger" id="bdConfirmBtn">Create &amp; close</button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block script %}
+(function bulkDisconnect() {
+    const form = document.getElementById('bdUploadForm');
+    if (!form) return;
+    const $ = id => document.getElementById(id);
+    const ISP = { dhiraagu: 'Dhiraagu', ooredoo: 'Ooredoo', medianet: 'Medianet', rol: 'ROL' };
+    let check = null;
+
+    function showError(msg) { $('bdError').textContent = msg; $('bdError').hidden = !msg; }
+
+    async function poll(jobId, onUpdate) {
+        while (true) {
+            const res = await fetch(`/api/admin/bulk-disconnect/jobs/${jobId}`);
+            const job = await res.json();
+            if (!res.ok) throw new Error(job.detail || `Request failed (${res.status})`);
+            onUpdate(job);
+            if (job.status !== 'running') return job;
+            await new Promise(r => setTimeout(r, 1000));
+        }
+    }
+
+    function ispBadge(isp) {
+        return isp ? `<span class="badge badge-${isp}">${ISP[isp]}</span>` : '<span class="text-body-secondary">—</span>';
+    }
+
+    function renderCheck(job) {
+        check = job;
+        const rows = job.rows;
+        const ready = rows.filter(r => !r.blockers.length).length;
+        $('bdSummary').innerHTML = `<strong>${rows.length}</strong> row(s): <span class="text-success fw-semibold">${ready} ready</span>, ` +
+            `<span class="text-danger fw-semibold">${rows.length - ready} blocked</span> · ${escapeHtml(job.report_name)}`;
+        const body = $('bdTable').querySelector('tbody');
+        body.innerHTML = rows.map((r, i) => {
+            const ok = !r.blockers.length;
+            const c = r.customer;
+            const inZnuny = c ? `${escapeHtml(c.last_name || '')}<div class="small text-body-secondary">CustomerID ${escapeHtml(c.customer_id || '—')}` +
+                `${r.customer_valid === false ? ' · <span class="text-warning-emphasis">not valid</span>' : ''}</div>` : '<span class="text-body-secondary">—</span>';
+            const reasons = ok
+                ? `<span class="badge bg-success">Ready</span>` +
+                  (r.notes.length ? `<ul class="reasons small mt-1">${r.notes.map(n => `<li>${escapeHtml(n)}</li>`).join('')}</ul>` : '') +
+                  `<details class="small mt-1"><summary>Ticket preview</summary><div class="bd-preview">${escapeHtml(r.title)}</div>` +
+                  `<div class="bd-preview">${escapeHtml(r.body)}</div></details>`
+                : `<span class="badge bg-danger">Blocked</span><ul class="reasons small mt-1">${r.blockers.map(b => `<li>${escapeHtml(b)}</li>`).join('')}</ul>`;
+            return `<tr>
+                <td><input type="checkbox" class="form-check-input bd-row" data-index="${i}" ${ok ? '' : 'disabled'} aria-label="Select ${escapeHtml(r.ONTID)}"></td>
+                <td class="text-nowrap">${escapeHtml(r.ONTID || '—')}</td>
+                <td class="text-nowrap">${escapeHtml(r.customer_user || '—')}${r['Compared as'] && r['Compared as'] !== r.PortDescription
+                    ? `<div class="small text-body-secondary">file: ${escapeHtml(r.PortDescription)}</div>` : ''}</td>
+                <td>${ispBadge(r.isp)}</td>
+                <td>${inZnuny}</td>
+                <td>${reasons}</td>
+            </tr>`;
+        }).join('');
+        const inv = $('bdInvalidate');
+        inv.checked = false;
+        inv.disabled = !job.can_invalidate;
+        $('bdInvalidateHelp').textContent = job.can_invalidate === false
+            ? 'Not available: the Znuny account used for creating tickets can\'t edit customer users (needs admin access). Tickets are still closed, and the close note leaves that part out.'
+            : '';
+        $('bdSelectAll').checked = false;
+        $('bdSelectAll').disabled = !ready;
+        $('bdCheckCard').hidden = false;
+        updateSelection();
+    }
+
+    function selected() {
+        return [...document.querySelectorAll('.bd-row:checked')].map(cb => Number(cb.dataset.index));
+    }
+
+    function updateSelection() {
+        const n = selected().length;
+        $('bdSelCount').textContent = n;
+        $('bdExecuteBtn').disabled = !n || (check && check.executed);
+    }
+
+    $('bdTable').addEventListener('change', e => { if (e.target.classList.contains('bd-row')) updateSelection(); });
+    $('bdSelectAll').addEventListener('change', e => {
+        document.querySelectorAll('.bd-row:not(:disabled)').forEach(cb => { cb.checked = e.target.checked; });
+        updateSelection();
+    });
+
+    form.addEventListener('submit', async e => {
+        e.preventDefault();
+        showError('');
+        const file = $('bdFile').files[0];
+        if (!file) return;
+        $('bdCheckBtn').disabled = true;
+        $('bdCheckCard').hidden = true;
+        $('bdResultCard').hidden = true;
+        $('bdProgress').hidden = false;
+        $('bdProgressText').textContent = 'Uploading…';
+        $('bdProgressBar').style.width = '0%';
+        try {
+            const fd = new FormData();
+            fd.append('file', file);
+            const res = await fetch('/api/admin/bulk-disconnect/check', { method: 'POST', body: fd });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.success) throw new Error(data.message || data.detail || `Upload failed (${res.status})`);
+            const job = await poll(data.job_id, j => {
+                $('bdProgressText').textContent = `Checking row ${Math.min(j.done + 1, j.total)} of ${j.total} in Znuny…`;
+                $('bdProgressBar').style.width = `${j.total ? Math.round(100 * j.done / j.total) : 0}%`;
+            });
+            if (job.status === 'failed') throw new Error('The check failed: ' + job.error);
+            renderCheck(job);
+        } catch (err) {
+            showError(err.message);
+        } finally {
+            $('bdProgress').hidden = true;
+            $('bdCheckBtn').disabled = false;
+        }
+    });
+
+    document.getElementById('bdConfirmModal').addEventListener('show.bs.modal', () => {
+        const idx = selected();
+        const byIsp = {};
+        idx.forEach(i => { const isp = ISP[check.rows[i].isp] || '?'; byIsp[isp] = (byIsp[isp] || 0) + 1; });
+        $('bdConfirmBody').innerHTML =
+            `<p>This creates <strong>${idx.length}</strong> Disconnect ticket(s) in Znuny and closes each one ` +
+            `(${Object.entries(byIsp).map(([k, v]) => `${escapeHtml(k)}: ${v}`).join(', ')}).</p>` +
+            ($('bdInvalidate').checked ? '<p>Each customer user is also set to <code>invalid-temporarily</code>.</p>'
+                                       : '<p>Customer users are <strong>not</strong> changed.</p>') +
+            '<p class="small text-body-secondary mb-0">Every row is checked again right before its ticket is created; a row that no longer passes is skipped.</p>';
+    });
+
+    $('bdConfirmBtn').addEventListener('click', async () => {
+        const idx = selected();
+        $('bdConfirmBtn').disabled = true;
+        try {
+            const res = await fetch('/api/admin/bulk-disconnect/execute', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ check_id: check.id, rows: idx, confirm_count: idx.length,
+                                       invalidate: $('bdInvalidate').checked })
+            });
+            const data = await res.json().catch(() => ({}));
+            bootstrap.Modal.getInstance(document.getElementById('bdConfirmModal')).hide();
+            if (!res.ok || !data.success) { showError(data.message || data.detail || `Request failed (${res.status})`); return; }
+            check.executed = true;
+            document.querySelectorAll('.bd-row, #bdSelectAll, #bdInvalidate').forEach(el => { el.disabled = true; });
+            updateSelection();
+            $('bdResultCard').hidden = false;
+            const job = await poll(data.job_id, renderResult);
+            if (job.status === 'failed') showError('The run stopped: ' + job.error);
+        } catch (err) {
+            showError(err.message);
+        } finally {
+            $('bdConfirmBtn').disabled = false;
+        }
+    });
+
+    const RESULT = {
+        pending: '<span class="badge bg-secondary">Pending</span>',
+        closed: '<span class="badge bg-success">Created &amp; closed</span>',
+        not_closed: '<span class="badge bg-warning text-dark">Created, not closed</span>',
+        skipped: '<span class="badge bg-secondary">Skipped</span>',
+        failed: '<span class="badge bg-danger">Failed</span>',
+    };
+
+    function renderResult(job) {
+        $('bdResultProgress').textContent = job.status === 'running'
+            ? `Working… ${job.done} of ${job.total}` : `Finished: ${job.done} of ${job.total} processed.`;
+        $('bdResultTable').querySelector('tbody').innerHTML = job.rows.map(r => `<tr>
+            <td class="text-nowrap">${escapeHtml(r.ONTID)}</td>
+            <td class="text-nowrap">${escapeHtml(r.customer_user)}</td>
+            <td>${RESULT[r.status] || escapeHtml(r.status)}${r.invalidated ? '<div class="small">customer user set invalid-temporarily</div>' : ''}</td>
+            <td>${r.url ? `<a href="${encodeURI(r.url)}" target="_blank" rel="noopener noreferrer">#${escapeHtml(r.ticket_number)}</a>` : '—'}</td>
+            <td class="small">${escapeHtml(r.message || '')}</td>
+        </tr>`).join('');
+    }
+})();
+{% endblock %}

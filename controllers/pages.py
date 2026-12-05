@@ -5,7 +5,7 @@ Pages Controller - Handles HTML page routes.
 from typing import Optional
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 import os
 
@@ -183,6 +183,18 @@ async def admin_page(request: Request):
     return templates.TemplateResponse(
         "admin.html",
         {"request": request, "active_page": "admin"}
+    )
+
+
+@router.get("/admin/bulk-disconnect", response_class=HTMLResponse)
+async def bulk_disconnect_page(request: Request):
+    """Bulk disconnection tickets from an SMx bulk-delete report. Admins only:
+    anyone without a valid admin_session cookie is sent to the login page."""
+    if not admin_session.is_valid(request.cookies.get(admin_session.COOKIE_NAME)):
+        return RedirectResponse("/login?return=/admin/bulk-disconnect", status_code=303)
+    return templates.TemplateResponse(
+        "bulk_disconnect.html",
+        {"request": request, "active_page": "admin", "admin_signed_in": True}
     )
 
 

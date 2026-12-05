@@ -385,14 +385,15 @@ class ZnunyClient:
             return user, password
         return self.username, self.password
 
-    def _ws_post_strict(self, operation: str, body: dict, auth: dict = None) -> dict:
-        """POST to a webservice operation, raising ZnunyAPIError on a transport
+    def _ws_post_strict(self, operation: str, body: dict, auth: dict = None, method: str = "POST") -> dict:
+        """Call a webservice operation, raising ZnunyAPIError on a transport
         failure or an {"Error": ...} payload. Unlike _ticket_search (which
         logs and returns [] so the sync keeps going), callers of this need to
         tell "nothing found" apart from "couldn't ask" -- the ticket-creation
         duplicate check must not read a failed search as "no duplicate"."""
         try:
-            resp = self._http().post(f"{self.ws_url}/{operation}", json={**(auth or self._auth()), **body})
+            resp = self._http().request(method, f"{self.ws_url}/{operation}",
+                                        json={**(auth or self._auth()), **body})
             resp.raise_for_status()
             data = resp.json()
         except Exception as e:
@@ -455,6 +456,40 @@ class ZnunyClient:
         if not data.get("TicketID"):
             raise ZnunyAPIError("TicketCreate.BadResponse", f"no TicketID in response: {data!r}"[:300])
         return data
+
+    def update_ticket(self, ticket_id: str, ticket: dict = None, article: dict = None) -> dict:
+        """PATCH /Ticket/:TicketID (TicketUpdate) as the creation account --
+        e.g. a close article plus State. Raises ZnunyAPIError on any failure."""
+        body = {}
+        if ticket:
+            body["Ticket"] = ticket
+        if article:
+            body["Article"] = article
+        user, password = self.create_credentials()
+        data = self._ws_post_strict(f"Ticket/{ticket_id}", body, method="PATCH",
+                                    auth={"UserLogin": user, "Password": password})
+        if not data.get("TicketID"):
+            raise ZnunyAPIError("TicketUpdate.BadResponse", f"no TicketID in response: {data!r}"[:300])
+        return data
+
+    def tickets_for_customer_user(self, login: str, types: list = None,
+                                  created_after: str = None) -> list[dict]:
+        """Summaries of this customer user's tickets (any state), optionally of
+        the given Types and created after "YYYY-MM-DD HH:MM:SS" (Znuny's UTC).
+        Raises ZnunyAPIError if Znuny can't be searched."""
+        criteria = {"CustomerUserLogin": login}
+        if types:
+            criteria["Types"] = types
+        if created_after:
+            criteria["TicketCreateTimeNewerDate"] = created_after
+        ids = self.ticket_search_strict(**criteria)
+        if not ids:
+            return []
+        tickets = self._ticket_get(ids, with_articles=False)
+        if not tickets:
+            raise ZnunyAPIError("TicketGet.Failed", f"could not read {len(ids)} matching ticket(s)")
+        return [{**self._ticket_to_summary(t), "type": t.get("Type"), "created": t.get("Created"),
+                 "state": t.get("State")} for t in tickets]
 
     def zoom_url(self, ticket_id: str) -> str:
         return self._zoom_url(ticket_id)

@@ -79,6 +79,43 @@ class CustomerCreateFailed(Exception):
     """The Add Customer User form came back with errors, or couldn't be used."""
 
 
+class CustomerEditFailed(Exception):
+    """Changing an existing customer user (e.g. its validity) failed."""
+
+
+# Labels on the Customer User Information Center page, in the order shown.
+_CUIC_LABELS = {"Firstname": "first_name", "Lastname": "last_name", "Username": "login",
+                "Email": "email", "Phone": "phone", "Customer": "customer_id"}
+
+
+def parse_customer_info_text(text: str) -> Optional[dict]:
+    """Customer user details from the Customer User Information Center page's
+    visible text (AgentCustomerUserInformationCenter, open to any agent).
+
+    The page lays each field out as a "Label:" line followed by its value on
+    the next non-empty line. A login Znuny doesn't know renders the page with
+    an empty header and no "Customer User Information" section: returns None.
+    "Customer" is the CustomerID, which in this Znuny is the ONT/address code.
+    """
+    if "Customer User Information" not in (text or ""):
+        return None
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    info = {}
+    for i, line in enumerate(lines):
+        label, sep, rest = line.partition(":")
+        key = _CUIC_LABELS.get(label.strip()) if sep else None
+        if not key or key in info:
+            continue
+        if rest.strip():                      # "Label:<tab>value" on one line
+            info[key] = rest.strip()
+        else:                                 # value on the next line
+            nxt = lines[i + 1] if i + 1 < len(lines) else ""
+            info[key] = "" if nxt.endswith(":") else nxt
+    if not info.get("login"):
+        return None
+    return {k: info.get(k, "") for k in _CUIC_LABELS.values()}
+
+
 # --------------------------------------------------------------------------- #
 # Field mapping (pure)
 # --------------------------------------------------------------------------- #
@@ -244,6 +281,65 @@ class ZnunyAgentUI:
         if not address or address == "-":
             return []
         return conflicts_in_rows(self.search_rows(address), provider, own_account)
+
+    # -- customer users: read (any agent) / change validity (admin) ----------
+    def customer_user_info(self, login: str) -> Optional[dict]:
+        """The customer user's details, or None when Znuny has no such login.
+        Read-only page; open to any agent."""
+        from urllib.parse import quote
+        self.page.goto(self.index_url + "?Action=AgentCustomerUserInformationCenter;CustomerUserID="
+                       + quote(login), wait_until="domcontentloaded")
+        info = parse_customer_info_text(self.page.inner_text("body"))
+        if info and info["login"] != login:
+            return None
+        return info
+
+    def customer_user_is_valid(self, login: str) -> bool:
+        """Znuny's customer search lists only valid customer users, so an exact
+        hit means valid; an existing login that isn't listed is invalid."""
+        from urllib.parse import quote
+        resp = self.page.request.get(self.index_url + "?Action=AgentCustomerSearch;MaxResults=20;Term="
+                                     + quote(login))
+        try:
+            hits = resp.json() if resp.ok else []
+        except Exception:
+            hits = []
+        return any(str(h.get("Value", "")) == login for h in hits or [])
+
+    def can_edit_customer_users(self) -> bool:
+        """Does this agent have the admin Customer Users screen?"""
+        self.page.goto(self.index_url + "?Action=AdminCustomerUser", wait_until="domcontentloaded")
+        return "No Permission to use this frontend module" not in self.page.inner_text("body")
+
+    def set_customer_user_valid(self, login: str, valid_name: str = "invalid-temporarily") -> None:
+        """Set an existing customer user's Validity (admin Customer Users form)."""
+        from urllib.parse import quote
+        page = self.page
+        page.goto(self.index_url + f"?Action=AdminCustomerUser;Subaction=Change;ID={quote(login)}",
+                  wait_until="domcontentloaded")
+        if page.query_selector("#ValidID") is None:
+            raise CustomerEditFailed(
+                f"Znuny's customer user form did not open for '{self.username}' (needs admin access "
+                "to Customer Users).")
+        value = page.eval_on_selector(
+            "#ValidID", "(el, name) => { const o = [...el.options].find(o => o.textContent.trim() === name);"
+                        " return o ? o.value : null; }", valid_name)
+        if value is None:
+            raise CustomerEditFailed(f"Znuny has no validity called '{valid_name}'.")
+        page.eval_on_selector(
+            "#ValidID",
+            "(el, v) => { el.value = v; el.dispatchEvent(new Event('change', {bubbles: true})); }", value)
+        page.wait_for_timeout(300)
+        page.click("#Submit")
+        try:
+            page.wait_for_load_state("networkidle", timeout=15000)
+        except Exception:
+            pass
+        page.wait_for_timeout(800)
+        bad = page.eval_on_selector_all(
+            ".Error, .ServerError", "(els) => els.map(e => e.id || e.className).filter(Boolean)")
+        if bad:
+            raise CustomerEditFailed(f"Znuny rejected the change to {login} (fields: {', '.join(bad)}).")
 
     # -- the TicketCreator's browser_fallback._create_customer_on_page ------
     def add_customer_user(self, fields: dict) -> str:
