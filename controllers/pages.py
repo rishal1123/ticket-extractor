@@ -71,7 +71,8 @@ async def ticket_format_page(request: Request, ticket_id: int, relocation: Optio
     else:
         result = format_ticket_dump(
             ticket.raw_dump, ticket.portal, manual_from_ticket(ticket),
-            relocation=relocation, ticket_type=ticket.ticket_type
+            relocation=relocation, ticket_type=ticket.ticket_type,
+            new_address=ticket.address, own_ticket_id=ticket.ticket_id
         )
         meta = {"ticket_id": ticket.ticket_id, "portal": ticket.portal,
                 "customer_name": ticket.customer_name or "",

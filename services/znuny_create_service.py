@@ -419,7 +419,8 @@ class ZnunyCreateService:
     def _format(self, ticket, relocation: Optional[bool]) -> dict:
         from utils.ticket_formatter import format_ticket_dump, manual_from_ticket
         return format_ticket_dump(ticket.raw_dump, ticket.portal, manual_from_ticket(ticket),
-                                  relocation=relocation, ticket_type=ticket.ticket_type)
+                                  relocation=relocation, ticket_type=ticket.ticket_type,
+                                  new_address=ticket.address, own_ticket_id=ticket.ticket_id)
 
     def plan_for(self, db_id: int, relocation: Optional[bool] = None,
                  formatted: dict = None) -> tuple[object, CreatePlan]:

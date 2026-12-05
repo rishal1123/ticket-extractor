@@ -113,7 +113,8 @@ def extract_phone(raw_dump: Optional[str], portal: str) -> Optional[str]:
 
 def format_ticket_dump(raw_dump: Optional[str], portal: str, manual: Optional[dict] = None,
                        relocation: Optional[bool] = None, verify_with_znuny: bool = True,
-                       ticket_type: Optional[str] = None) -> dict:
+                       ticket_type: Optional[str] = None, new_address: Optional[str] = None,
+                       own_ticket_id: Optional[str] = None) -> dict:
     """Format a raw dump into a standardized block.
 
     Returns a dict: {ok, isp, text, missing, warnings, relocation_possible,
@@ -134,6 +135,13 @@ def format_ticket_dump(raw_dump: Optional[str], portal: str, manual: Optional[di
     the external API's bulk export). The NocBot relocation lookup is unaffected
     by this flag (DB-only on NocBot's side, and only attempted for tickets
     actually typed "Relocation").
+
+    With verify_with_znuny on, a Relocation's old-service fields NocBot
+    doesn't have are filled from the customer's previous Znuny ticket
+    (services/relocation_history.py). ``new_address`` (the ticket's address)
+    and ``own_ticket_id`` (its portal ticket id) keep that from picking the
+    ticket's own Znuny ticket or one at the new address. Such a find also
+    counts as "has an old service", so a portal "Relocation" is formatted as one.
     """
     if not raw_dump or not raw_dump.strip():
         return {"ok": False, "isp": None, "text": "", "missing": [], "warnings": [],
@@ -157,35 +165,52 @@ def format_ticket_dump(raw_dump: Optional[str], portal: str, manual: Optional[di
     # zone ... is not recognized", "Address "-" not found in Znuny") were noise
     # on real portal data. Only the Znuny account check (possible relocation,
     # drives "Convert to Relocation") remains.
+    znuny = _get_znuny() if verify_with_znuny else None
+    nocbot = _get_nocbot()
+    lookup = None
+    if znuny is not None:
+        from services.relocation_history import RelocationLookup
+        lookup = RelocationLookup(nocbot, znuny, new_address=new_address or "",
+                                  own_ticket_id=own_ticket_id or "")
     result = TicketModel().build(
         raw, manual or {},
         address_rules=None,
-        znuny=_get_znuny() if verify_with_znuny else None,
+        znuny=znuny,
         verify_address=False,
         relocation=relocation,
         ticket_type=ticket_type,
-        nocbot=_get_nocbot(),
+        nocbot=lookup or nocbot,
     )
     if not result.detected:
         return {"ok": False, "isp": None, "text": result.text or "", "missing": [],
                 "warnings": [], "relocation_possible": False, "relocation": False,
                 "error": "Could not detect the ISP from the captured data."}
 
+    text = result.text
+    warnings = list(result.warnings)
+    # Where the old service came from when it wasn't NocBot. Shown under the
+    # ticket on the format page only: not part of the text, so neither Copy
+    # nor Create in Znuny carries it into the Znuny ticket.
+    footnote = ""
+    if lookup is not None and lookup.filled_from and result.relocation:
+        footnote = lookup.footnote()
+
     # Rich HTML (bold heading + clickable URLs), same as the standalone formatter,
     # so the Copy button can put rich text on the clipboard.
     try:
         from formatter.services.clipboard import text_to_html
-        html = text_to_html(result.text)
+        html = text_to_html(text)
     except Exception:
         html = ""
 
     return {
         "ok": True,
         "isp": result.isp,
-        "text": result.text,
+        "text": text,
         "html": html,
         "missing": list(result.missing_labels()),
-        "warnings": list(result.warnings),
+        "warnings": warnings,
+        "footnote": footnote,
         "relocation_possible": result.relocation_possible,
         "relocation": result.relocation,
         "error": None,

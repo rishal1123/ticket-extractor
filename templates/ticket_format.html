@@ -119,6 +119,12 @@
         {% endfor %}
         <pre class="block" id="block">{{ result.text }}</pre>
         <div id="htmlBlock" style="display:none">{{ result.html|safe }}</div>
+        {% if result.footnote %}
+        {# Page only: outside #block, so Copy and Create in Znuny leave it out. #}
+        <p class="small text-body-secondary mt-2 mb-0" id="formatFootnote">
+            <i class="bi bi-info-circle me-1"></i>{{ result.footnote }}
+        </p>
+        {% endif %}
     {% endif %}
 </div>
 
