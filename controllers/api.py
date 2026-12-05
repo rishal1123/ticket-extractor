@@ -297,6 +297,17 @@ async def get_stats():
     return JSONResponse(content=stats)
 
 
+@router.get(
+    "/portal-format-health",
+    tags=["Statistics"],
+    summary="Portal format health",
+    description="Per portal, reasons it looks like the portal's layout changed (empty list = looks fine).",
+)
+@handle_errors("get portal format health")
+async def get_portal_format_health():
+    return JSONResponse(content=get_stats_service().get_format_warnings())
+
+
 # Tickets endpoints
 @router.get(
     "/tickets",

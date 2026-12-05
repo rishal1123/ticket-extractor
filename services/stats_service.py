@@ -22,9 +22,22 @@ class StatsService:
         Get statistics for the main dashboard.
 
         Returns:
-            Dict with total, completed, by_portal, not_in_znuny, by_status, by_type
+            Dict with total, completed, by_portal, not_in_znuny, by_status, by_type,
+            and format_warnings ({portal: [reasons]}, see portal_health_service)
         """
-        return self.db.get_stats()
+        stats = self.db.get_stats()
+        stats["format_warnings"] = self.get_format_warnings()
+        return stats
+
+    def get_format_warnings(self) -> Dict[str, List[str]]:
+        """{portal: [reasons]} when a portal's layout looks changed. Never
+        fails the caller: a broken check just shows no caution."""
+        from services.portal_health_service import format_warnings
+        try:
+            return format_warnings(self.db)
+        except Exception as e:
+            logger.error(f"Portal format check failed: {type(e).__name__}: {e}")
+            return {}
 
     def get_portal_stats(self) -> Dict[str, int]:
         """

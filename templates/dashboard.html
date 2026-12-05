@@ -900,6 +900,10 @@ async function loadStats() {
         updateExtractionInfo('rol', lastExtraction['rol']);
         updateExtractionInfo('medianet', lastExtraction['medianet']);
 
+        // Caution when a portal's layout looks changed (see portal_health_service)
+        const formatWarnings = stats.format_warnings || {};
+        ['dhiraagu', 'ooredoo', 'rol', 'medianet'].forEach(p => updateFormatCaution(p, formatWarnings[p] || []));
+
         // Today's extractions per portal
         const todayExtracted = stats.today_extracted || {};
         setStatValue('todayDhiraagu', todayExtracted['dhiraagu'] || 0);
@@ -1317,6 +1321,27 @@ function updateExtractionInfo(portal, info) {
         <small class="text-muted d-block" title="${info.extracted_at || ''}">${timeStr}</small>
         ${statusLine}
     `;
+}
+
+// "Format changed?" caution on an ISP card: new tickets missing fields the
+// portal always gives, ids in the wrong shape, or the list suddenly empty.
+// Its own element, because updateExtractionInfo() rewrites the status line.
+function updateFormatCaution(portal, reasons) {
+    const info = document.getElementById(portal + 'Extraction');
+    if (!info) return;
+    let el = document.getElementById(portal + 'FormatCaution');
+    if (!el) {
+        el = document.createElement('div');
+        el.id = portal + 'FormatCaution';
+        el.className = 'format-caution';
+        info.parentNode.insertBefore(el, info);
+    }
+    if (!reasons.length) { el.hidden = true; el.innerHTML = ''; return; }
+    const tip = ['Portal format may have changed:', ...reasons.map(r => '- ' + r)].join('\n');
+    el.hidden = false;
+    el.innerHTML = `<small class="d-block text-warning fw-semibold">`
+        + `<i class="bi bi-exclamation-triangle-fill"></i> Format changed?</small>`;
+    el.firstElementChild.title = tip;   // set as a property: reasons quote portal values
 }
 
 // Same disabled/paused/stale treatment as updateExtractionInfo(), applied to the

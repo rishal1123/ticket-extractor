@@ -427,7 +427,8 @@ HTTP route handlers with dependency injection:
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/health` | GET | Health check (DB, scheduler, storage status) |
-| `/api/stats` | GET | Dashboard statistics |
+| `/api/stats` | GET | Dashboard statistics (includes `format_warnings`) |
+| `/api/portal-format-health` | GET | Per portal, reasons its layout looks changed (empty = fine) |
 | `/api/portals` | GET | List available portals |
 | `/api/tickets` | GET | List tickets (filters: portal, status, staff, dates, search) |
 | `/api/tickets/{id}` | GET | Single ticket details |
@@ -619,6 +620,15 @@ Creates and closes Znuny **Disconnect** tickets from an SMxCreator bulk-delete r
 - **Optional `invalid-temporarily`.** The standard close note says the customer user's Valid was changed. That needs an agent with admin access to Customer Users (`set_customer_user_valid`); `extractionbot` doesn't have it, so the option is disabled for that account. The close note only claims the change when it actually happened. The note also leaves out the hand-made notes' "Updated in Service Provider Portal", because this doesn't touch the ISP portals.
 - **Results:** `closed`, `skipped` (the re-check blocked it), `failed` (TicketCreate refused) or `not_closed` (created but the close failed; the ticket link is shown so it can be closed by hand). Each one is written to `system_logs` (source `bulk_disconnect`).
 - The old `Batch Disconnection` Type, a single roll-up ticket per billing batch, is not used; current practice is one `Disconnect` ticket per customer.
+
+### Portal format caution ("Format changed?")
+
+A portal that changes its HTML rarely makes extraction fail: the selectors stop matching, the run still reports success, and the damage shows up in the data. `services/portal_health_service.py` looks for those symptoms per portal, and the ISP cards show a caution when it finds one: an amber "Format changed?" line on the dashboard (reasons in its tooltip; it stays visible in kiosk mode), and "Portal format may have changed" with the reasons listed on the Admin → Status portal cards.
+
+- **Missing fields:** the 2 newest tickets (first extracted in the last 14 days) both lack a field the portal always provides (`PORTAL_RULES[portal]["fields"]`; Ooredoo's address isn't one, it's often blank).
+- **Wrong shape:** the 2 newest tickets' `ticket_id` or `account` don't match the portal's loose pattern. This catches a value landing in the wrong column, as in the Dhiraagu Order # / Service # swap.
+- **Suddenly empty:** the last 3 successful runs found nothing, right after a run that found at least 5. A small list emptying, or a portal that has been empty all along (often ROL), doesn't count.
+- One good new ticket clears the first two. The result is in `/api/stats` as `format_warnings` and at `GET /api/portal-format-health`; a failing check just shows no caution. Update `PORTAL_RULES` if a portal legitimately changes its id format. Tests: `tests/test_portal_health.py`.
 
 ## Important Timestamps
 

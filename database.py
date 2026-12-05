@@ -1451,6 +1451,28 @@ class Database:
             )
             return [dict(row) for row in cursor.fetchall()]
 
+    def get_portal_extraction_logs(self, portal: str, limit: int = 20) -> list[dict]:
+        """The portal's most recent extraction runs, newest first."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM extraction_logs WHERE portal = ? ORDER BY extracted_at DESC, id DESC LIMIT ?",
+                (portal, limit)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_newest_extracted_tickets(self, portal: str, since: str, limit: int = 3) -> list[dict]:
+        """The portal's tickets most recently first extracted (created_at >= since),
+        newest first, with the fields the extractor parses from the portal."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT ticket_id, account, customer_name, address, created_at FROM tickets "
+                "WHERE portal = ? AND created_at >= ? ORDER BY created_at DESC, id DESC LIMIT ?",
+                (portal, since, limit)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
     def get_last_extraction_per_portal(self) -> dict:
         """Get the last extraction log for each portal."""
         with self._get_connection() as conn:

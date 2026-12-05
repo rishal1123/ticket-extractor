@@ -1369,6 +1369,12 @@ async function renderPortalStatusCards(data, lastExtraction) {
     const startHour = schedulerData.operating_hours?.start_hour ?? 7;
     const startLabel = startHour === 0 ? '12:00 AM' : startHour < 12 ? `${startHour}:00 AM` : startHour === 12 ? '12:00 PM' : `${startHour - 12}:00 PM`;
 
+    // Reasons a portal's layout looks changed (empty = fine). Never blocks the cards.
+    let formatWarnings = {};
+    try {
+        formatWarnings = await (await fetch('/api/portal-format-health')).json();
+    } catch (e) { console.error('Error loading portal format health:', e); }
+
     let html = portals.map(portal => {
         const stats = data.by_portal?.[portal] || {};
         const lastEvent = data.last_events?.[portal];
@@ -1394,6 +1400,11 @@ async function renderPortalStatusCards(data, lastExtraction) {
         } else if (isStale) {
             statusLine = `<div class="small text-danger mt-1"><i class="bi bi-exclamation-triangle me-1"></i>Stale (${ageMinutes}m ago)</div>`;
         }
+        const reasons = formatWarnings[portal] || [];
+        const formatCaution = reasons.length
+            ? `<div class="small text-warning fw-semibold mt-1"><i class="bi bi-exclamation-triangle-fill me-1"></i>Portal format may have changed</div>`
+              + `<ul class="small mb-0 ps-3">${reasons.map(r => `<li>${escapeHtml(r)}</li>`).join('')}</ul>`
+            : '';
 
         return `
             <div class="col-6 col-md-3">
@@ -1413,6 +1424,7 @@ async function renderPortalStatusCards(data, lastExtraction) {
                         </div>
                     </div>
                     ${statusLine}
+                    ${formatCaution}
                 </div>
             </div>
         `;
