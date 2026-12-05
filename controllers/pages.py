@@ -41,6 +41,13 @@ async def dashboard_page(request: Request):
     )
 
 
+@router.get("/kiosk", response_class=HTMLResponse)
+async def kiosk_page(request: Request):
+    """Wall-board view for a 16:9 monitor: one screen, no navbar, auto-refreshing.
+    Standalone (doesn't extend base.html); reads the same JSON APIs as the dashboard."""
+    return templates.TemplateResponse("kiosk.html", {"request": request})
+
+
 @router.get("/tickets", response_class=HTMLResponse)
 async def tickets_page(request: Request):
     """Render the tickets list page."""

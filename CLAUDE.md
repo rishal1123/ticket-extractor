@@ -169,13 +169,16 @@ Provides:
 Toggle button in the navbar (`#themeToggleBtn`), backed by Bootstrap 5.3's native `data-bs-theme` attribute on `<html>`. On first visit it follows the OS/browser `prefers-color-scheme`; clicking the toggle persists an explicit choice to `localStorage` (`theme` key), which then wins on every later visit. An inline `<script>` in `base.html`'s `<head>` (before the CSS loads) sets the theme ahead of first paint to avoid a flash of the wrong theme; `static/js/theme.js` owns the toggle button's click handler and the icon swap (moon/sun).
 
 - **Adding a new template:** if it extends `base.html`, dark mode works automatically — just avoid hardcoding colors in `extra_css`; use the CSS variables above, or Bootstrap's own theme-aware utilities (`bg-body-secondary`, `bg-*-subtle`) instead of the fixed `bg-light`/`bg-dark`/`table-light`/`table-dark` (those do **not** follow `data-bs-theme`, a real gotcha — see `.table-total-row` in `base.html` for the pattern used to replace `table-light` on JS-rendered "Total" summary rows).
-- **Standalone pages** that don't extend `base.html` (currently only `ticket_format.html`, opened in its own tab with no navbar) duplicate the inline flash-avoidance script and define their own small light/dark variable set, but skip the toggle button — they passively follow the stored/OS preference.
+- **Standalone pages** that don't extend `base.html` (`ticket_format.html`, opened in its own tab with no navbar, and `kiosk.html`, which has its own theme pin described under Kiosk) duplicate the inline flash-avoidance script and define their own small light/dark variable set, but skip the toggle button — they passively follow the stored/OS preference.
 - No dedicated automated tests exist for visual/CSS correctness (not practical to unit test); verified by launching the app and driving it with Playwright across every page in both themes. For contrast specifically, a screenshot isn't enough — walk the DOM in-page, resolve each text node's effective background up the ancestor chain, and compute the WCAG ratio (4.5:1 normal text, 3:1 for ≥24px or ≥18.66px bold). Drive the local app against a **copy** of the DB with the `cfg_*` URL/username/password rows deleted: the scheduler's `_has_db_credentials()` gate then skips both jobs, so no browser launches and no live portal/Znuny traffic happens (`--dashboard-only` does NOT do this — it calls `app.py`'s `run_app()`, lifespan and scheduler included).
 
-### Kiosk Mode
-For a wall-mounted monitor. A navbar button (`#kioskToggleBtn`) turns it on, a small corner tab (`.kiosk-reveal-btn`) turns it back off, and `?kiosk=1` / `?kiosk=0` pins it from a URL — useful for the monitor's own bookmark. The choice persists in `localStorage` (`kioskMode`) and is applied by the inline `<head>` script before first paint, same as the theme. `static/js/kiosk.js` owns the toggle buttons.
+### Kiosk (wall board, `/kiosk`)
+A separate standalone page (`templates/kiosk.html`, does **not** extend `base.html`) for a wall-mounted 16:9 monitor: one screen, never scrolls, auto-refreshes every 20s and reloads itself every 6h to pick up new versions. The root font size is derived from the viewport (`min(100vh/67.5, 100vw/120)`, i.e. 16px at 1080p, 32px at 4K) and everything is sized in `rem`, so it fills any 16:9 screen exactly.
 
-`base.html` hides the navbar; **the dashboard additionally hides everything except the stat cards** (`#statsRow`) — action buttons, filters, the ticket tables, the mismatch list, the delayed-ticket analysis and the floating refresh button, none of which can be read or used from across a room. That rule is written as "every child of the content container *except* `#statsRow`", so a section added to the dashboard later stays off the wall by default instead of silently appearing on it; it depends on `base.html` wrapping the `content` block in `.container-fluid.px-4`. Other pages only lose the navbar.
+- Panels: **Waiting for Znuny** (hero count, all-clear / action-needed / sync-stale / off-hours state, oldest waiting tickets with live timers colored by the performance thresholds), portal tiles (open count, new today, run status with the same disabled > Cloudflare > off-hours > stale > failed precedence as the dashboard cards, "Format changed?"), Today KPIs + new-tickets-per-hour chart stacked by portal, attention minis (pending visits, ONT in SMX, the two Znuny/portal mismatches), latest tickets feed, today's Znuny creators.
+- Reads only existing APIs (`/api/stats`, `/api/znuny-sync-status`, `/api/admin/scheduler-status`, `/api/tickets`, the two mismatch endpoints, `/api/staff-stats-detailed`, `/api/settings/performance-thresholds`). Adding a panel means adding a fetch to `refresh()`.
+- Theme: `?theme=dark|light` pins a kiosk-only choice (`kioskTheme` in localStorage), else the app's stored `theme`, else the OS. Its own light/dark variable set; both AA-clean. The chart's portal colors are re-stepped per theme (validated for CVD separation), distinct from the dashboard's `--accent-*`.
+- Entry: the navbar's display icon links to `/kiosk`. Old wall bookmarks (`/?kiosk=1`) and a leftover `kioskMode` localStorage flag on `/` are redirected to `/kiosk` by `base.html`'s head script; the board's Exit link goes to `/?kiosk=0`, which clears the flag. (Kiosk used to be a navbar-hiding mode of the dashboard; that mode and `static/js/kiosk.js` are gone.)
 
 ### Template Blocks
 | Block | Purpose |
@@ -420,6 +423,7 @@ HTTP route handlers with dependency injection:
 - `/znuny-tickets` - Znuny-only tickets (orphan tickets not linked to ISP portals)
 - `/reports` - Reports with date-filtered statistics (Today, Yesterday, 7 Days, 30 Days)
 - `/admin` - Admin panel with Status, Staff Management & Config tabs
+- `/kiosk` - Wall board for a 16:9 monitor (standalone, auto-refreshing)
 - `/admin/bulk-disconnect` - Bulk Disconnect tickets from an SMx bulk-delete report (admin)
 - `/login` - Admin login page
 
@@ -577,7 +581,7 @@ operating_hours_enabled, operating_hours_start, operating_hours_end
 
 **Credential guard:** Extractions are skipped if no portal credentials exist in the database yet.
 
-**Current version:** `APP_VERSION = "1.18.0"` in `config.py`
+**Current version:** `APP_VERSION = "1.19.0"` in `config.py`
 
 ### Create in Znuny (formatted-ticket page)
 
@@ -1126,7 +1130,7 @@ When ISP tickets disappear from the portal but weren't found in Znuny open ticke
 
 ## Static File Versioning
 
-- `APP_VERSION` is defined in `config.py` (currently `"1.18.0"`)
+- `APP_VERSION` is defined in `config.py` (currently `"1.19.0"`)
 - Templates use `?v={{ app_version }}` query strings on static file URLs
 - Global `fetch()` override in `common.js` adds `cache: 'no-store'` to all local API calls
 - When you update static files, increment `APP_VERSION` to bust browser cache

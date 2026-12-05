@@ -181,3 +181,19 @@ class TestErrorHandling:
         """Test invalid endpoint returns 404."""
         response = client.get("/api/nonexistent")
         assert response.status_code == 404
+
+
+class TestKioskPage:
+    """The standalone wall-board page."""
+
+    def test_kiosk_page_renders(self, client):
+        response = client.get("/kiosk")
+        assert response.status_code == 200
+        assert "Waiting for Znuny" in response.text
+        # Standalone: no navbar from base.html
+        assert 'class="navbar' not in response.text
+
+    def test_dashboard_links_to_kiosk(self, client):
+        response = client.get("/")
+        assert response.status_code == 200
+        assert 'href="/kiosk"' in response.text

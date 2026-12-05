@@ -1,0 +1,949 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ticket Extractor · Wall Board</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.0/font/bootstrap-icons.css" rel="stylesheet">
+    <script>
+        // Standalone wall-board page (no navbar). Theme, before first paint:
+        // ?theme=dark|light pins a kiosk-only choice (handy in the wall
+        // monitor's bookmark), else a stored kiosk choice, else the app-wide
+        // stored theme, else the OS preference.
+        (function () {
+            var params = new URLSearchParams(window.location.search);
+            var pinned = params.get('theme');
+            if (pinned === 'dark' || pinned === 'light') localStorage.setItem('kioskTheme', pinned);
+            var theme = localStorage.getItem('kioskTheme') || localStorage.getItem('theme')
+                || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+            document.documentElement.setAttribute('data-theme', theme);
+        })();
+    </script>
+    <style>
+        /* Every size is in rem, and rem follows the screen: 16px on a
+           1920x1080 display, 32px on 4K. The board always fills one 16:9
+           screen exactly and never scrolls. */
+        html { font-size: min(calc(100vh / 67.5), calc(100vw / 120)); }
+
+        :root, [data-theme="light"] {
+            --bg: #e9eef5;
+            --bg-glow-1: rgba(13, 110, 253, 0.10);
+            --bg-glow-2: rgba(155, 63, 184, 0.08);
+            --panel: #ffffff;
+            --panel-2: #f3f6fa;
+            --border: #d6dee9;
+            --text: #0f172a;
+            --muted: #475569;
+            --grid-line: #e3e8ef;
+            --shadow: 0 0.15rem 0.6rem rgba(15, 23, 42, 0.08);
+
+            --good: #116329;   --good-bg: rgba(21, 128, 61, 0.10);
+            --warn: #8a5300;   --warn-bg: rgba(202, 138, 4, 0.13);
+            --bad: #b91c1c;    --bad-bg: rgba(220, 38, 38, 0.10);
+            --cf: #c2410c;     --cf-bg: rgba(234, 88, 12, 0.12);
+            --idle: #4f5d70;   --idle-bg: rgba(100, 116, 139, 0.12);
+            --info: #1d4ed8;
+
+            /* Portal identity. Series colors validated as a categorical set
+               (CVD + normal-vision separation) against the light surface;
+               pill fills/inks chosen per fill for >= 4.5:1. */
+            --p-dhiraagu: #c44400; --p-dhiraagu-pill: #c44400; --p-dhiraagu-on: #ffffff;
+            --p-ooredoo: #9b3fb8;  --p-ooredoo-pill: #9b3fb8;  --p-ooredoo-on: #ffffff;
+            --p-rol: #0d6efd;      --p-rol-pill: #0b5ed7;      --p-rol-on: #ffffff;
+            --p-medianet: #0a8a6c; --p-medianet-pill: #08765c; --p-medianet-on: #ffffff;
+        }
+        [data-theme="dark"] {
+            --bg: #0b1120;
+            --bg-glow-1: rgba(52, 112, 216, 0.16);
+            --bg-glow-2: rgba(204, 116, 194, 0.10);
+            --panel: #111827;
+            --panel-2: #172033;
+            --border: #243049;
+            --text: #e6edf7;
+            --muted: #9aa8bd;
+            --grid-line: #1f2a3d;
+            --shadow: 0 0.2rem 0.8rem rgba(0, 0, 0, 0.35);
+
+            --good: #4ade80;   --good-bg: rgba(74, 222, 128, 0.12);
+            --warn: #fbbf24;   --warn-bg: rgba(251, 191, 36, 0.12);
+            --bad: #f87171;    --bad-bg: rgba(248, 113, 113, 0.13);
+            --cf: #fb923c;     --cf-bg: rgba(251, 146, 60, 0.13);
+            --idle: #94a3b8;   --idle-bg: rgba(148, 163, 184, 0.12);
+            --info: #60a5fa;
+
+            --p-dhiraagu: #e07a2e; --p-dhiraagu-pill: #e07a2e; --p-dhiraagu-on: #0b1120;
+            --p-ooredoo: #cc74c2;  --p-ooredoo-pill: #cc74c2;  --p-ooredoo-on: #0b1120;
+            --p-rol: #3470d8;      --p-rol-pill: #3470d8;      --p-rol-on: #ffffff;
+            --p-medianet: #16a589; --p-medianet-pill: #16a589; --p-medianet-on: #0b1120;
+        }
+
+        * { box-sizing: border-box; }
+        html, body { height: 100%; margin: 0; }
+        body {
+            background: var(--bg);
+            color: var(--text);
+            font-family: "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            padding: 1.1rem 1.4rem 0.7rem;
+            gap: 1rem;
+            position: relative;
+        }
+        /* Slow-drifting glow behind the panels: the board looks alive even
+           when nothing is changing. */
+        body::before {
+            content: "";
+            position: fixed;
+            inset: -20%;
+            z-index: -1;
+            background:
+                radial-gradient(40% 40% at 20% 25%, var(--bg-glow-1), transparent 70%),
+                radial-gradient(35% 35% at 80% 75%, var(--bg-glow-2), transparent 70%);
+            animation: drift 40s ease-in-out infinite alternate;
+        }
+        @keyframes drift {
+            from { transform: translate(-3%, -2%) rotate(0deg); }
+            to   { transform: translate(3%, 2%) rotate(6deg); }
+        }
+        .num { font-variant-numeric: tabular-nums; }
+        .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
+        .muted { color: var(--muted); }
+        .ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
+        /* ---------- Header ---------- */
+        .k-header {
+            display: flex;
+            align-items: center;
+            gap: 1.5rem;
+            flex: 0 0 auto;
+        }
+        .brand { display: flex; align-items: center; gap: 0.8rem; }
+        .brand-icon {
+            width: 3rem; height: 3rem; border-radius: 0.8rem;
+            display: grid; place-items: center;
+            background: linear-gradient(135deg, var(--p-rol), var(--p-ooredoo));
+            color: #fff; font-size: 1.5rem;
+            box-shadow: var(--shadow);
+        }
+        .brand h1 { margin: 0; font-size: 1.6rem; font-weight: 700; letter-spacing: -0.01em; }
+        .brand .sub { font-size: 0.95rem; color: var(--muted); }
+        .header-pills { display: flex; gap: 0.6rem; margin-left: 1rem; flex-wrap: nowrap; }
+        .pill {
+            display: inline-flex; align-items: center; gap: 0.45rem;
+            padding: 0.35rem 0.85rem; border-radius: 999px;
+            background: var(--panel); border: 1px solid var(--border);
+            font-size: 0.95rem; font-weight: 600; white-space: nowrap;
+        }
+        .pill.good { color: var(--good); background: var(--good-bg); border-color: transparent; }
+        .pill.warn { color: var(--warn); background: var(--warn-bg); border-color: transparent; }
+        .pill.bad  { color: var(--bad);  background: var(--bad-bg);  border-color: transparent; }
+        .pill.idle { color: var(--idle); background: var(--idle-bg); border-color: transparent; }
+        .dot {
+            width: 0.6rem; height: 0.6rem; border-radius: 50%;
+            background: currentColor; flex: 0 0 auto;
+        }
+        .dot.pulse { animation: pulse 2s ease-out infinite; }
+        @keyframes pulse {
+            0%   { box-shadow: 0 0 0 0 currentColor; }
+            70%  { box-shadow: 0 0 0 0.45rem transparent; }
+            100% { box-shadow: 0 0 0 0 transparent; }
+        }
+        .clock { margin-left: auto; text-align: right; line-height: 1.05; }
+        .clock .time { font-size: 2.9rem; font-weight: 700; letter-spacing: -0.02em; }
+        .clock .time .sec { font-size: 1.5rem; color: var(--muted); font-weight: 600; margin-left: 0.15rem; }
+        .clock .date { font-size: 1rem; color: var(--muted); }
+
+        /* ---------- Grid ---------- */
+        .k-grid {
+            flex: 1 1 auto;
+            min-height: 0;
+            display: grid;
+            grid-template-columns: repeat(12, minmax(0, 1fr));
+            grid-template-rows: minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 1.15fr);
+            gap: 1rem;
+        }
+        .panel {
+            background: var(--panel);
+            border: 1px solid var(--border);
+            border-radius: 1rem;
+            box-shadow: var(--shadow);
+            padding: 1rem 1.2rem;
+            min-height: 0;
+            min-width: 0;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            position: relative;
+        }
+        .panel-title {
+            display: flex; align-items: center; gap: 0.5rem;
+            font-size: 1rem; font-weight: 700; text-transform: uppercase;
+            letter-spacing: 0.06em; color: var(--muted);
+            margin-bottom: 0.6rem; flex: 0 0 auto;
+        }
+        .panel-title .right { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 600; }
+
+        .area-await   { grid-column: 1 / 4;  grid-row: 1 / 4; }
+        .area-portals { grid-column: 4 / 13; grid-row: 1; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 1rem; min-height: 0; }
+        .area-today   { grid-column: 4 / 10; grid-row: 2; }
+        .area-minis   { grid-column: 10 / 13; grid-row: 2; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 1rem; min-height: 0; }
+        .area-feed    { grid-column: 4 / 9;  grid-row: 3; }
+        .area-leaders { grid-column: 9 / 13; grid-row: 3; }
+
+        /* ---------- Waiting for Znuny (hero) ---------- */
+        .await-hero {
+            display: flex; flex-direction: column; align-items: center;
+            padding: 0.6rem 0 1rem; border-bottom: 1px solid var(--border);
+            margin-bottom: 0.6rem; flex: 0 0 auto;
+        }
+        .await-hero .big { font-size: 7.5rem; font-weight: 800; line-height: 1; letter-spacing: -0.03em; }
+        .await-hero .caption { font-size: 1.15rem; font-weight: 600; margin-top: 0.2rem; }
+        .await-hero .state { margin-top: 0.7rem; }
+        .area-await::before {
+            content: ""; position: absolute; inset: 0 0 auto 0; height: 0.4rem;
+            background: var(--state-color, var(--idle));
+        }
+        .area-await::after {
+            content: ""; position: absolute; inset: 0; pointer-events: none;
+            background: radial-gradient(80% 35% at 50% 0%, var(--state-bg, transparent), transparent 80%);
+        }
+        .area-await > * { position: relative; z-index: 1; }
+        .area-await.s-clear   { --state-color: var(--good); --state-bg: var(--good-bg); }
+        .area-await.s-pending { --state-color: var(--bad);  --state-bg: var(--bad-bg); }
+        .area-await.s-stale   { --state-color: var(--bad);  --state-bg: var(--bad-bg); }
+        .area-await.s-paused  { --state-color: var(--idle); --state-bg: var(--idle-bg); }
+        .area-await .big { color: var(--state-color, var(--text)); }
+        .area-await.s-pending::before, .area-await.s-stale::before { animation: blink-bar 1.6s ease-in-out infinite; }
+        @keyframes blink-bar { 50% { opacity: 0.35; } }
+
+        .wait-list { list-style: none; margin: 0; padding: 0; flex: 1 1 auto; min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 0.5rem; }
+        .wait-item {
+            display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 0.7rem;
+            padding: 0.55rem 0.7rem; border-radius: 0.7rem; background: var(--panel-2);
+            border-left: 0.3rem solid var(--age-color, var(--idle));
+            animation: slide-in 0.5s ease-out;
+        }
+        .wait-item .who { font-size: 1.05rem; font-weight: 600; }
+        .wait-item .what { font-size: 0.9rem; color: var(--muted); }
+        .wait-item .age { font-size: 1.5rem; font-weight: 700; color: var(--age-color, var(--text)); text-align: right; }
+        .wait-item .age small { display: block; font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; }
+        .wait-item.a-ok   { --age-color: var(--good); }
+        .wait-item.a-warn { --age-color: var(--warn); }
+        .wait-item.a-late { --age-color: var(--bad); }
+        .wait-item.a-late .age { animation: blink-text 1.6s ease-in-out infinite; }
+        @keyframes blink-text { 50% { opacity: 0.55; } }
+        .wait-more { text-align: center; font-size: 1rem; font-weight: 600; color: var(--muted); padding-top: 0.4rem; flex: 0 0 auto; }
+        .all-clear {
+            flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+            color: var(--good); text-align: center; gap: 0.4rem;
+        }
+        .all-clear i { font-size: 5rem; animation: float 4s ease-in-out infinite; }
+        .all-clear .t1 { font-size: 1.5rem; font-weight: 700; }
+        .all-clear .t2 { font-size: 1rem; color: var(--muted); }
+        @keyframes float { 50% { transform: translateY(-0.5rem); } }
+
+        /* ---------- Portal pill ---------- */
+        .ppill {
+            display: inline-block; padding: 0.15rem 0.55rem; border-radius: 0.4rem;
+            font-size: 0.78rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
+            white-space: nowrap;
+        }
+        .ppill.dhiraagu { background: var(--p-dhiraagu-pill); color: var(--p-dhiraagu-on); }
+        .ppill.ooredoo  { background: var(--p-ooredoo-pill);  color: var(--p-ooredoo-on); }
+        .ppill.rol      { background: var(--p-rol-pill);      color: var(--p-rol-on); }
+        .ppill.medianet { background: var(--p-medianet-pill); color: var(--p-medianet-on); }
+
+        /* ---------- Portal tiles ---------- */
+        .tile {
+            padding: 0.9rem 1.1rem 0.8rem;
+            justify-content: space-between;
+        }
+        .tile::before {
+            content: ""; position: absolute; inset: 0 auto 0 0; width: 0.4rem;
+            background: var(--tile-color, var(--info));
+        }
+        .tile.dhiraagu { --tile-color: var(--p-dhiraagu); }
+        .tile.ooredoo  { --tile-color: var(--p-ooredoo); }
+        .tile.rol      { --tile-color: var(--p-rol); }
+        .tile.medianet { --tile-color: var(--p-medianet); }
+        .tile.total    { --tile-color: linear-gradient(180deg, var(--p-dhiraagu), var(--p-ooredoo), var(--p-rol), var(--p-medianet)); }
+        .tile.total::before { background: var(--tile-color); }
+        .tile .t-head { display: flex; align-items: center; gap: 0.5rem; }
+        .tile .t-name { font-size: 1.25rem; font-weight: 700; }
+        .tile .t-count { font-size: 4.6rem; font-weight: 800; line-height: 1; letter-spacing: -0.03em; }
+        .tile .t-count small { font-size: 1rem; font-weight: 600; color: var(--muted); letter-spacing: 0; margin-left: 0.3rem; }
+        .tile .t-foot { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; font-size: 0.95rem; }
+        .tile .t-today { font-weight: 700; }
+        .tile .t-today.up { color: var(--good); }
+        .status-chip {
+            margin-left: auto; display: inline-flex; align-items: center; gap: 0.35rem;
+            font-size: 0.82rem; font-weight: 700; padding: 0.15rem 0.55rem; border-radius: 999px;
+        }
+        .status-chip.good { color: var(--good); background: var(--good-bg); }
+        .status-chip.bad  { color: var(--bad);  background: var(--bad-bg); }
+        .status-chip.cf   { color: var(--cf);   background: var(--cf-bg); }
+        .status-chip.idle { color: var(--idle); background: var(--idle-bg); }
+        .tile.is-bad  { box-shadow: 0 0 0 0.18rem var(--bad), var(--shadow); animation: ring 2s ease-in-out infinite; }
+        .tile.is-cf   { box-shadow: 0 0 0 0.18rem var(--cf), var(--shadow); animation: ring 2s ease-in-out infinite; }
+        .tile.is-idle { opacity: 0.6; }
+        @keyframes ring { 50% { box-shadow: 0 0 0 0.18rem transparent, var(--shadow); } }
+        .caution { font-size: 0.82rem; font-weight: 700; color: var(--warn); }
+        .tile .t-extra { font-size: 0.85rem; color: var(--muted); min-height: 1.1rem; }
+
+        /* ---------- Today ---------- */
+        .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.8rem; flex: 0 0 auto; margin-bottom: 0.8rem; }
+        .kpi { background: var(--panel-2); border-radius: 0.8rem; padding: 0.55rem 0.9rem; display: flex; align-items: center; gap: 0.8rem; }
+        .kpi i { font-size: 1.7rem; color: var(--kpi-color); }
+        .kpi .v { font-size: 2.2rem; font-weight: 800; line-height: 1; }
+        .kpi .l { font-size: 0.88rem; color: var(--muted); font-weight: 600; }
+
+        .chart-wrap { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+        .legend { display: flex; gap: 1.2rem; font-size: 0.92rem; flex: 0 0 auto; margin-bottom: 0.3rem; }
+        .legend .sw { display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 0.2rem; margin-right: 0.35rem; vertical-align: -0.05rem; }
+        .legend b { font-variant-numeric: tabular-nums; }
+        .chart { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: 2rem minmax(0, 1fr); padding-top: 0.7rem; }
+        .y-axis { position: relative; font-size: 0.75rem; color: var(--muted); }
+        .y-axis span { position: absolute; right: 0.4rem; transform: translateY(50%); }
+        .plot { position: relative; display: flex; flex-direction: column; min-height: 0; }
+        .bars { position: relative; flex: 1 1 auto; display: flex; gap: 0.35rem; align-items: stretch; min-height: 0; border-bottom: 1px solid var(--border); }
+        .gridline { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--grid-line); }
+        .hcol { position: relative; flex: 1 1 0; display: flex; flex-direction: column; justify-content: flex-end; gap: 2px; border-radius: 0.35rem 0.35rem 0 0; }
+        .hcol.now { background: linear-gradient(180deg, transparent, var(--idle-bg)); }
+        .seg { width: 70%; margin: 0 auto; transition: height 0.8s cubic-bezier(.2,.8,.2,1); }
+        .seg.top { border-radius: 4px 4px 0 0; }
+        .seg.dhiraagu { background: var(--p-dhiraagu); }
+        .seg.ooredoo  { background: var(--p-ooredoo); }
+        .seg.rol      { background: var(--p-rol); }
+        .seg.medianet { background: var(--p-medianet); }
+        .hcol .lbl { position: absolute; left: 0; right: 0; text-align: center; font-size: 0.85rem; font-weight: 700; transform: translateY(-120%); }
+        .x-axis { display: flex; gap: 0.35rem; flex: 0 0 auto; height: 1.3rem; padding-top: 0.25rem; }
+        .x-axis span { flex: 1 1 0; text-align: center; font-size: 0.78rem; color: var(--muted); }
+        .x-axis span.now { color: var(--text); font-weight: 800; }
+        .tooltip {
+            position: fixed; z-index: 10; pointer-events: none; display: none;
+            background: var(--panel); border: 1px solid var(--border); box-shadow: var(--shadow);
+            border-radius: 0.6rem; padding: 0.5rem 0.7rem; font-size: 0.85rem; min-width: 9rem;
+        }
+        .tooltip .row { display: flex; justify-content: space-between; gap: 1rem; }
+
+        /* ---------- Mini tiles ---------- */
+        .mini { padding: 0.8rem 1rem; justify-content: space-between; }
+        .mini .m-head { display: flex; align-items: center; gap: 0.45rem; font-size: 0.92rem; font-weight: 700; color: var(--muted); line-height: 1.15; }
+        .mini .m-head i { font-size: 1.25rem; color: var(--m-color); }
+        .mini .m-val { font-size: 3.2rem; font-weight: 800; line-height: 1; }
+        .mini.hot .m-val { color: var(--m-color); }
+        .mini .m-sub { font-size: 0.85rem; color: var(--muted); }
+        .mini.hot { background: linear-gradient(160deg, var(--m-bg), var(--panel) 70%); }
+
+        /* ---------- Feed ---------- */
+        .feed-list, .lead-list { list-style: none; margin: 0; padding: 0; flex: 1 1 auto; min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 0.35rem; }
+        .feed-item {
+            display: grid; grid-template-columns: 6.5rem 8rem minmax(0, 1fr) 4.5rem minmax(0, 13rem);
+            align-items: center; gap: 0.8rem; padding: 0.4rem 0.6rem; border-radius: 0.6rem;
+            font-size: 0.98rem;
+        }
+        .feed-item:nth-child(odd) { background: var(--panel-2); }
+        .feed-item.fresh { animation: slide-in 0.6s ease-out, glow 2.5s ease-out; }
+        @keyframes slide-in { from { transform: translateX(-1.5rem); opacity: 0; } to { transform: none; opacity: 1; } }
+        @keyframes glow { 0% { box-shadow: inset 0 0 0 2px var(--info); } 100% { box-shadow: inset 0 0 0 2px transparent; } }
+        .feed-item .zn { font-weight: 600; text-align: right; }
+        .feed-item .zn.good { color: var(--good); }
+        .feed-item .zn.warn { color: var(--warn); }
+        .feed-item .zn.bad  { color: var(--bad); }
+
+        /* ---------- Leaders ---------- */
+        .lead-item { display: grid; grid-template-columns: 2rem minmax(0, 1fr) 2.6rem 6.4rem; align-items: center; gap: 0.7rem; font-size: 1rem; padding: 0.3rem 0; }
+        .rank { width: 2rem; height: 2rem; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 0.95rem; background: var(--panel-2); }
+        .rank.r1 { background: #f5c542; color: #1f1600; }
+        .rank.r2 { background: #c8d1dc; color: #111827; }
+        .rank.r3 { background: #d99a62; color: #1f1000; }
+        .lead-name { font-weight: 700; }
+        .lead-bar { height: 0.45rem; border-radius: 999px; background: var(--panel-2); margin-top: 0.3rem; overflow: hidden; }
+        .lead-bar > div { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--p-rol), var(--p-ooredoo)); transition: width 0.8s ease; }
+        .lead-count { font-size: 1.5rem; font-weight: 800; text-align: right; }
+        .ontime { font-size: 0.85rem; font-weight: 700; padding: 0.2rem 0.5rem; border-radius: 999px; text-align: center; white-space: nowrap; }
+        .ontime.good { color: var(--good); background: var(--good-bg); }
+        .ontime.warn { color: var(--warn); background: var(--warn-bg); }
+        .ontime.bad  { color: var(--bad);  background: var(--bad-bg); }
+        .empty { flex: 1; display: grid; place-items: center; color: var(--muted); font-size: 1.05rem; text-align: center; }
+
+        /* ---------- Footer ---------- */
+        .k-footer { flex: 0 0 auto; display: flex; align-items: center; gap: 1rem; font-size: 0.85rem; color: var(--muted); }
+        .k-footer a, .k-footer button {
+            color: var(--muted); text-decoration: none; background: none; border: 1px solid var(--border);
+            border-radius: 999px; padding: 0.15rem 0.7rem; font: inherit; cursor: pointer;
+        }
+        .k-footer a:hover, .k-footer button:hover { color: var(--text); }
+        .k-footer .spacer { flex: 1; }
+
+        /* Number changes: a quick lift so a live update is noticed from across the room. */
+        .bump { animation: bump 0.7s ease-out; display: inline-block; }
+        @keyframes bump { 0% { transform: scale(1); } 30% { transform: scale(1.12); } 100% { transform: scale(1); } }
+
+        @media (prefers-reduced-motion: reduce) {
+            *, *::before, *::after { animation: none !important; transition: none !important; }
+        }
+    </style>
+</head>
+<body>
+    <header class="k-header">
+        <div class="brand">
+            <div class="brand-icon"><i class="bi bi-ticket-detailed"></i></div>
+            <div>
+                <h1>Ticket Operations</h1>
+                <div class="sub">ISP portals → Znuny, live</div>
+            </div>
+        </div>
+        <div class="header-pills">
+            <span class="pill idle" id="livePill"><span class="dot"></span><span>Connecting…</span></span>
+            <span class="pill" id="syncPill"><i class="bi bi-arrow-repeat"></i><span>Znuny sync --</span></span>
+        </div>
+        <div class="clock">
+            <div class="time num" id="clockTime">--:--</div>
+            <div class="date" id="clockDate">--</div>
+        </div>
+    </header>
+
+    <main class="k-grid">
+        <!-- Waiting for Znuny: the one number staff act on -->
+        <section class="panel area-await" id="awaitPanel">
+            <div class="panel-title"><i class="bi bi-hourglass-split"></i>Waiting for Znuny</div>
+            <div class="await-hero">
+                <div class="big num" id="awaitCount">–</div>
+                <div class="caption" id="awaitCaption">tickets not yet in Znuny</div>
+                <div class="state" id="awaitState"></div>
+            </div>
+            <ul class="wait-list" id="waitList"></ul>
+            <div class="wait-more" id="waitMore"></div>
+        </section>
+
+        <!-- Portals -->
+        <section class="area-portals" id="portalTiles">
+            <div class="panel tile total" id="tile-total">
+                <div class="t-head"><span class="t-name">All ISPs</span></div>
+                <div class="t-count num"><span id="count-total">–</span><small>open</small></div>
+                <div class="t-extra" id="extra-total"></div>
+                <div class="t-foot"><span><span class="t-today num" id="today-total">–</span> <span class="muted">new today</span></span></div>
+            </div>
+        </section>
+
+        <!-- Today -->
+        <section class="panel area-today">
+            <div class="panel-title"><i class="bi bi-bar-chart-line"></i>Today
+                <span class="right muted" id="todayRange"></span>
+            </div>
+            <div class="kpis">
+                <div class="kpi" style="--kpi-color: var(--info)"><i class="bi bi-box-arrow-in-down"></i><div><div class="v num" id="kpiNew">–</div><div class="l">New from portals</div></div></div>
+                <div class="kpi" style="--kpi-color: var(--good)"><i class="bi bi-check2-circle"></i><div><div class="v num" id="kpiDone">–</div><div class="l">Completed on portals</div></div></div>
+                <div class="kpi" style="--kpi-color: var(--p-ooredoo)"><i class="bi bi-journal-plus"></i><div><div class="v num" id="kpiZnuny">–</div><div class="l">Znuny tickets</div></div></div>
+                <div class="kpi" style="--kpi-color: var(--p-medianet)"><i class="bi bi-chat-left-text"></i><div><div class="v num" id="kpiArticles">–</div><div class="l">Znuny articles</div></div></div>
+            </div>
+            <div class="chart-wrap">
+                <div class="legend" id="chartLegend"></div>
+                <div class="chart">
+                    <div class="y-axis" id="yAxis"></div>
+                    <div class="plot">
+                        <div class="bars" id="chartBars" role="img" aria-label="New tickets per hour today, by portal"></div>
+                        <div class="x-axis" id="xAxis"></div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Attention minis -->
+        <section class="area-minis">
+            <div class="panel mini" id="mini-visits" style="--m-color: var(--warn); --m-bg: var(--warn-bg)">
+                <div class="m-head"><i class="bi bi-geo-alt-fill"></i>Pending site visits</div>
+                <div class="m-val num" id="mVisits">–</div>
+                <div class="m-sub" id="mVisitsSub">--</div>
+            </div>
+            <div class="panel mini" id="mini-ont" style="--m-color: var(--good); --m-bg: var(--good-bg)">
+                <div class="m-head"><i class="bi bi-hdd-network-fill"></i>ONT already in SMX</div>
+                <div class="m-val num" id="mOnt">–</div>
+                <div class="m-sub" id="mOntSub">--</div>
+            </div>
+            <div class="panel mini" id="mini-iczo" style="--m-color: var(--cf); --m-bg: var(--cf-bg)">
+                <div class="m-head"><i class="bi bi-door-open-fill"></i>Portal closed, Znuny open</div>
+                <div class="m-val num" id="mIczo">–</div>
+                <div class="m-sub">Close in Znuny</div>
+            </div>
+            <div class="panel mini" id="mini-zcio" style="--m-color: var(--bad); --m-bg: var(--bad-bg)">
+                <div class="m-head"><i class="bi bi-exclamation-diamond-fill"></i>Znuny closed, portal open</div>
+                <div class="m-val num" id="mZcio">–</div>
+                <div class="m-sub">Check the portal</div>
+            </div>
+        </section>
+
+        <!-- Latest tickets -->
+        <section class="panel area-feed">
+            <div class="panel-title"><i class="bi bi-lightning-charge-fill"></i>Latest tickets</div>
+            <ul class="feed-list" id="feedList"></ul>
+        </section>
+
+        <!-- Leaders -->
+        <section class="panel area-leaders">
+            <div class="panel-title"><i class="bi bi-trophy-fill"></i>Today's Znuny creators
+                <span class="right muted" id="leadSummary"></span>
+            </div>
+            <ul class="lead-list" id="leadList"></ul>
+        </section>
+    </main>
+
+    <footer class="k-footer">
+        <span id="lastUpdated">Waiting for data…</span>
+        <span class="spacer"></span>
+        <span>v{{ app_version }}</span>
+        <button type="button" id="themeBtn" title="Switch light/dark"><i class="bi bi-circle-half"></i> Theme</button>
+        <a href="/?kiosk=0" title="Back to the dashboard"><i class="bi bi-box-arrow-left"></i> Exit</a>
+    </footer>
+
+    <div class="tooltip" id="tooltip"></div>
+
+    <script src="/static/js/common.js?v={{ app_version }}"></script>
+    <script>
+const PORTALS = [
+    { key: 'dhiraagu', name: 'Dhiraagu' },
+    { key: 'ooredoo',  name: 'Ooredoo' },
+    { key: 'rol',      name: 'ROL' },
+    { key: 'medianet', name: 'Medianet' },
+];
+const PORTAL_NAME = Object.fromEntries(PORTALS.map(p => [p.key, p.name]));
+const REFRESH_MS = 20000;
+const STALE_MIN = 15;
+
+let sched = {};
+let thresholds = { good: 5, warning: 10 };
+let waiting = [];          // oldest tickets not yet in Znuny (for live timers)
+let seenFeed = null;       // ticket ids already shown in the feed
+let lastOk = 0;
+
+// ---------- helpers ----------
+const $ = id => document.getElementById(id);
+
+function todayMvt() {
+    const n = getNowMaldives();
+    const p = v => String(v).padStart(2, '0');
+    return `${n.getFullYear()}-${p(n.getMonth() + 1)}-${p(n.getDate())}`;
+}
+
+function minutesSince(iso) {
+    if (!iso) return null;
+    return (Date.now() - new Date(iso).getTime()) / 60000;
+}
+
+function hourLabel(h) {
+    return String(h).padStart(2, '0');
+}
+
+function startLabel() {
+    const h = sched?.operating_hours?.start_hour ?? 7;
+    return `${String(h).padStart(2, '0')}:00`;
+}
+
+function isOffHours() {
+    return !!(sched?.operating_hours?.enabled && sched?.within_operating_hours === false);
+}
+
+// Count up/down to the new value and give it a little lift, so a change is
+// visible from across the room. First paint sets the value directly.
+function setNum(el, value) {
+    if (typeof el === 'string') el = $(el);
+    if (!el) return;
+    const to = Number(value) || 0;
+    const from = el.dataset.val === undefined ? null : Number(el.dataset.val);
+    el.dataset.val = to;
+    if (from === null || from === to) { el.textContent = to; return; }
+    const start = performance.now(), dur = 800;
+    const step = now => {
+        const t = Math.min(1, (now - start) / dur);
+        const eased = 1 - Math.pow(1 - t, 3);
+        el.textContent = Math.round(from + (to - from) * eased);
+        if (t < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+    el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump');
+}
+
+function fmtAge(min) {
+    if (min === null) return '–';
+    min = Math.max(0, min);
+    if (min < 60) {
+        const m = Math.floor(min), s = Math.floor((min - m) * 60);
+        return `${m}:${String(s).padStart(2, '0')}`;
+    }
+    const h = Math.floor(min / 60);
+    if (h < 24) return `${h}h ${Math.floor(min % 60)}m`;
+    return `${Math.floor(h / 24)}d ${h % 24}h`;
+}
+
+function ageClass(min) {
+    if (min === null) return '';
+    if (min <= thresholds.good) return 'a-ok';
+    if (min <= thresholds.warning) return 'a-warn';
+    return 'a-late';
+}
+
+async function getJson(url) {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`${url}: ${r.status}`);
+    return r.json();
+}
+
+// ---------- clock ----------
+function tickClock() {
+    const n = getNowMaldives();
+    const p = v => String(v).padStart(2, '0');
+    $('clockTime').innerHTML = `${p(n.getHours())}:${p(n.getMinutes())}<span class="sec">${p(n.getSeconds())}</span>`;
+    $('clockDate').textContent = n.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) + ' · MVT';
+    tickWaiting();
+    if (lastOk && Date.now() - lastOk > REFRESH_MS * 3) setLive('bad', 'Connection lost');
+}
+
+function setLive(kind, text) {
+    const el = $('livePill');
+    el.className = `pill ${kind}`;
+    el.innerHTML = `<span class="dot${kind === 'good' ? ' pulse' : ''}"></span><span>${escapeHtml(text)}</span>`;
+}
+
+// ---------- portal tiles ----------
+function buildPortalTiles() {
+    const wrap = $('portalTiles');
+    PORTALS.forEach(p => {
+        const el = document.createElement('div');
+        el.className = `panel tile ${p.key}`;
+        el.id = `tile-${p.key}`;
+        el.innerHTML = `
+            <div class="t-head"><span class="t-name">${p.name}</span><span class="status-chip idle" id="chip-${p.key}">--</span></div>
+            <div class="t-count num"><span id="count-${p.key}">–</span><small>open</small></div>
+            <div class="t-extra" id="extra-${p.key}"></div>
+            <div class="t-foot"><span><span class="t-today num" id="today-${p.key}">–</span> <span class="muted">new today</span></span><span class="muted" id="ago-${p.key}"></span></div>`;
+        wrap.appendChild(el);
+    });
+}
+
+// Mirrors the dashboard's card logic: disabled > Cloudflare pause > off-hours > stale > last result.
+function portalStatus(key, info) {
+    const ispOn = sched?.isp_extraction_enabled !== false;
+    const portalOn = sched?.portals_enabled ? sched.portals_enabled[key] !== false : true;
+    if (!ispOn || !portalOn) return { cls: 'idle', tile: 'is-idle', icon: 'slash-circle', text: 'Disabled' };
+    if ((sched?.manual_cf_paused || []).includes(key)) return { cls: 'cf', tile: 'is-cf', icon: 'shield-exclamation', text: 'Needs Cloudflare' };
+    if (isOffHours()) return { cls: 'idle', tile: 'is-idle', icon: 'moon-stars', text: `Until ${startLabel()}` };
+    if (!info) return { cls: 'idle', tile: '', icon: 'dash-circle', text: 'No run yet' };
+    const age = minutesSince(info.extracted_at);
+    if (age !== null && age > STALE_MIN) return { cls: 'bad', tile: 'is-bad', icon: 'exclamation-triangle-fill', text: `Stale ${Math.round(age)}m` };
+    if (info.status !== 'success') return { cls: 'bad', tile: 'is-bad', icon: 'x-octagon-fill', text: 'Failed' };
+    return { cls: 'good', tile: '', icon: 'check-circle-fill', text: 'OK' };
+}
+
+function renderPortals(stats) {
+    const byPortal = stats.by_portal || {};
+    const today = stats.today_extracted || {};
+    const last = stats.last_extraction || {};
+    const warnings = stats.format_warnings || {};
+    const totalSusp = stats.by_status?.Suspended || 0;
+
+    setNum('count-total', (stats.total || 0) - totalSusp);
+    setNum('today-total', stats.today_extracted_total || 0);
+    $('today-total').classList.toggle('up', (stats.today_extracted_total || 0) > 0);
+    $('extra-total').textContent = totalSusp ? `+ ${totalSusp} suspended` : 'Dhiraagu · Ooredoo · ROL · Medianet';
+
+    PORTALS.forEach(({ key }) => {
+        const susp = stats.by_portal_status?.[key]?.Suspended || 0;
+        setNum(`count-${key}`, (byPortal[key] || 0) - susp);
+        setNum(`today-${key}`, today[key] || 0);
+        $(`today-${key}`).classList.toggle('up', (today[key] || 0) > 0);
+
+        const info = last[key];
+        const st = portalStatus(key, info);
+        const chip = $(`chip-${key}`);
+        chip.className = `status-chip ${st.cls}`;
+        chip.innerHTML = `<i class="bi bi-${st.icon}"></i>${escapeHtml(st.text)}`;
+        const tile = $(`tile-${key}`);
+        tile.classList.remove('is-bad', 'is-cf', 'is-idle');
+        if (st.tile) tile.classList.add(st.tile);
+        $(`ago-${key}`).textContent = info?.extracted_at ? formatRelativeTime(info.extracted_at) : '';
+
+        const extra = $(`extra-${key}`);
+        const reasons = warnings[key] || [];
+        if (reasons.length) {
+            extra.innerHTML = `<span class="caution"><i class="bi bi-exclamation-triangle-fill"></i> Format changed?</span>`;
+            extra.title = ['Portal format may have changed:', ...reasons.map(r => '- ' + r)].join('\n');
+        } else {
+            extra.textContent = susp ? `+ ${susp} suspended` : '';
+            extra.title = '';
+        }
+    });
+}
+
+// ---------- waiting for Znuny ----------
+function renderAwait(sync, list) {
+    const panel = $('awaitPanel');
+    const count = sync.not_in_znuny || 0;
+    setNum('awaitCount', count);
+    $('awaitCaption').textContent = count === 1 ? 'ticket not yet in Znuny' : 'tickets not yet in Znuny';
+
+    const syncAge = minutesSince(sync.last_sync_time);
+    let state;
+    if (isOffHours()) state = { cls: 's-paused', pill: 'idle', icon: 'moon-stars', text: `Paused until ${startLabel()}` };
+    else if (syncAge !== null && syncAge > STALE_MIN) state = { cls: 's-stale', pill: 'bad', icon: 'exclamation-triangle-fill', text: `Sync stale · ${Math.round(syncAge)}m` };
+    else if (count === 0) state = { cls: 's-clear', pill: 'good', icon: 'check-circle-fill', text: 'All clear' };
+    else state = { cls: 's-pending', pill: 'bad', icon: 'alarm-fill', text: 'Action needed' };
+    panel.classList.remove('s-clear', 's-pending', 's-stale', 's-paused');
+    panel.classList.add(state.cls);
+    $('awaitState').innerHTML = `<span class="pill ${state.pill}"><i class="bi bi-${state.icon}"></i>${escapeHtml(state.text)}</span>`;
+
+    const syncPill = $('syncPill');
+    syncPill.className = 'pill' + (state.cls === 's-stale' ? ' bad' : '');
+    syncPill.innerHTML = `<i class="bi bi-arrow-repeat"></i><span>Znuny sync ${sync.last_sync_time ? escapeHtml(formatRelativeTime(sync.last_sync_time)) : '--'}</span>`;
+
+    waiting = list.tickets || [];
+    const ul = $('waitList');
+    if (!waiting.length) {
+        ul.innerHTML = count === 0
+            ? `<li class="all-clear"><i class="bi bi-emoji-smile"></i><div class="t1">Everything is in Znuny</div><div class="t2">Nice work, team.</div></li>`
+            : '';
+        $('waitMore').textContent = '';
+        return;
+    }
+    const prev = new Set([...ul.querySelectorAll('[data-id]')].map(li => li.dataset.id));
+    ul.innerHTML = waiting.map(t => `
+        <li class="wait-item" data-id="${t.id}" data-created="${escapeHtml(t.created_at || '')}" ${prev.has(String(t.id)) ? 'style="animation:none"' : ''}>
+            <span class="ppill ${escapeHtml(t.portal)}">${escapeHtml(PORTAL_NAME[t.portal] || t.portal)}</span>
+            <div class="ellipsis">
+                <div class="who ellipsis">${escapeHtml(t.customer_name || t.account || t.ticket_id)}</div>
+                <div class="what ellipsis"><span class="mono">${escapeHtml(t.ticket_id)}</span>${t.ticket_type ? ' · ' + escapeHtml(t.ticket_type) : ''}</div>
+            </div>
+            <div class="age num"><span class="t">–</span><small>waiting</small></div>
+        </li>`).join('');
+    const more = (list.total || waiting.length) - waiting.length;
+    $('waitMore').textContent = more > 0 ? `+ ${more} more waiting` : '';
+    tickWaiting();
+}
+
+function tickWaiting() {
+    document.querySelectorAll('#waitList .wait-item').forEach(li => {
+        const min = minutesSince(li.dataset.created);
+        li.querySelector('.age .t').textContent = fmtAge(min);
+        li.classList.remove('a-ok', 'a-warn', 'a-late');
+        const c = ageClass(min);
+        if (c) li.classList.add(c);
+    });
+}
+
+// ---------- today ----------
+function renderToday(stats, todayTickets) {
+    setNum('kpiNew', stats.today_extracted_total || 0);
+    setNum('kpiDone', stats.today_completed || 0);
+    setNum('kpiZnuny', stats.today_znuny_entries || 0);
+    setNum('kpiArticles', stats.today_articles_created || 0);
+
+    // Tickets per hour per portal (extraction time, MVT)
+    const buckets = {};
+    (todayTickets || []).forEach(t => {
+        const d = toMaldivesTime(t.created_at);
+        if (!d) return;
+        const h = d.getHours();
+        buckets[h] = buckets[h] || { dhiraagu: 0, ooredoo: 0, rol: 0, medianet: 0 };
+        if (t.portal in buckets[h]) buckets[h][t.portal]++;
+    });
+    const nowH = getNowMaldives().getHours();
+    const oh = sched?.operating_hours || {};
+    let startH = oh.enabled ? (oh.start_hour ?? 7) : 7;
+    let endH = oh.enabled ? (oh.end_hour ?? 22) - 1 : 21;
+    Object.keys(buckets).forEach(h => { startH = Math.min(startH, +h); endH = Math.max(endH, +h); });
+    startH = Math.max(0, startH); endH = Math.min(23, Math.max(endH, startH));
+    $('todayRange').textContent = `New tickets per hour · ${hourLabel(startH)}:00 – ${hourLabel(endH + 1 === 24 ? 0 : endH + 1)}:00`;
+
+    const hours = [];
+    for (let h = startH; h <= endH; h++) hours.push(h);
+    const totals = hours.map(h => PORTALS.reduce((s, p) => s + (buckets[h]?.[p.key] || 0), 0));
+    const maxV = Math.max(...totals, 0);
+    const niceMax = Math.max(4, Math.ceil(maxV / 4) * 4);
+    const peakIdx = maxV > 0 ? totals.indexOf(maxV) : -1;
+
+    // Legend (with each portal's total today)
+    const sums = Object.fromEntries(PORTALS.map(p => [p.key, hours.reduce((s, h) => s + (buckets[h]?.[p.key] || 0), 0)]));
+    $('chartLegend').innerHTML = PORTALS.map(p =>
+        `<span><span class="sw" style="background: var(--p-${p.key})"></span>${p.name} <b>${sums[p.key]}</b></span>`).join('');
+
+    // Y axis + gridlines
+    const ticks = [0, niceMax / 4, niceMax / 2, (niceMax * 3) / 4, niceMax];
+    $('yAxis').innerHTML = ticks.map(v => `<span style="bottom: calc(1.3rem + (100% - 1.3rem) * ${v / niceMax})">${v}</span>`).join('');
+
+    const bars = $('chartBars');
+    bars.innerHTML = ticks.slice(1).map(v => `<div class="gridline" style="bottom:${(v / niceMax) * 100}%"></div>`).join('')
+        + hours.map((h, i) => {
+            const b = buckets[h] || {};
+            const segs = PORTALS.filter(p => b[p.key]).map(p => ({ key: p.key, v: b[p.key] }));
+            // flex-end stacks top-down in DOM order: reverse so Dhiraagu sits on the baseline.
+            const segHtml = segs.slice().reverse().map((s, j) =>
+                `<div class="seg ${s.key}${j === 0 ? ' top' : ''}" style="height: calc(${(s.v / niceMax) * 100}% - 2px)"></div>`).join('');
+            const showLbl = totals[i] > 0 && (i === peakIdx || h === nowH);
+            const lbl = showLbl ? `<div class="lbl num" style="bottom:${(totals[i] / niceMax) * 100}%">${totals[i]}</div>` : '';
+            return `<div class="hcol${h === nowH ? ' now' : ''}" data-h="${h}">${lbl}${segHtml}</div>`;
+        }).join('');
+    $('xAxis').innerHTML = hours.map(h => `<span class="${h === nowH ? 'now' : ''}">${hourLabel(h)}</span>`).join('');
+
+    // Hover tooltip
+    bars.querySelectorAll('.hcol').forEach(col => {
+        const h = +col.dataset.h, b = buckets[h] || {};
+        col.onmousemove = e => {
+            const tip = $('tooltip');
+            const total = PORTALS.reduce((s, p) => s + (b[p.key] || 0), 0);
+            tip.innerHTML = `<div class="row"><b>${hourLabel(h)}:00–${hourLabel((h + 1) % 24)}:00</b><b>${total}</b></div>`
+                + PORTALS.map(p => `<div class="row"><span><span class="sw" style="display:inline-block;width:.6rem;height:.6rem;border-radius:2px;margin-right:.3rem;background:var(--p-${p.key})"></span>${p.name}</span><span>${b[p.key] || 0}</span></div>`).join('');
+            tip.style.display = 'block';
+            const x = Math.min(e.clientX + 14, window.innerWidth - tip.offsetWidth - 8);
+            tip.style.left = x + 'px';
+            tip.style.top = (e.clientY - tip.offsetHeight - 12) + 'px';
+        };
+        col.onmouseleave = () => { $('tooltip').style.display = 'none'; };
+    });
+}
+
+// ---------- minis ----------
+function renderMinis(stats, iczo, zcio) {
+    const visits = stats.pending_site_visits || 0;
+    setNum('mVisits', visits);
+    $('mVisitsSub').textContent = `${stats.today_site_visits_created || 0} new · ${stats.today_site_visits_completed || 0} done today`;
+    $('mini-visits').classList.toggle('hot', visits > 0);
+
+    const ont = stats.ont_exists_count || 0;
+    setNum('mOnt', ont);
+    $('mini-ont').classList.toggle('hot', ont > 0);
+    if (sched?.nocbot_configured === false) $('mOntSub').textContent = 'NocBot not configured';
+    else {
+        const pend = stats.ont_pending_count || 0;
+        $('mOntSub').textContent = (stats.ont_last_checked_at ? `Checked ${formatRelativeTime(stats.ont_last_checked_at)}` : 'Not checked yet')
+            + (pend ? ` · ${pend} pending` : '');
+    }
+
+    if (iczo) { setNum('mIczo', iczo.total || 0); $('mini-iczo').classList.toggle('hot', (iczo.total || 0) > 0); }
+    if (zcio) { setNum('mZcio', zcio.total || 0); $('mini-zcio').classList.toggle('hot', (zcio.total || 0) > 0); }
+}
+
+// ---------- feed ----------
+function renderFeed(todayTickets) {
+    const ul = $('feedList');
+    const items = (todayTickets || []).slice(0, 7);
+    if (!items.length) {
+        ul.innerHTML = `<li class="empty">No new tickets yet today.</li>`;
+        seenFeed = seenFeed || new Set();
+        return;
+    }
+    const firstPaint = seenFeed === null;
+    seenFeed = seenFeed || new Set();
+    ul.innerHTML = items.map(t => {
+        const fresh = !firstPaint && !seenFeed.has(t.id);
+        let zn;
+        if (t.in_znuny) {
+            const by = t.znuny_created_by ? ` · ${escapeHtml(t.znuny_created_by)}` : '';
+            const ttc = (t.time_to_create_minutes !== null && t.time_to_create_minutes !== undefined && t.time_to_create_minutes >= 0)
+                ? ` in ${Math.round(t.time_to_create_minutes)}m` : '';
+            zn = `<span class="zn good ellipsis"><i class="bi bi-check-circle-fill"></i> In Znuny${ttc}${by}</span>`;
+        } else if (t.completed_at) {
+            zn = `<span class="zn ellipsis muted"><i class="bi bi-dash-circle"></i> Closed on portal</span>`;
+        } else {
+            const c = ageClass(minutesSince(t.created_at));
+            const cls = c === 'a-late' ? 'bad' : c === 'a-warn' ? 'warn' : 'good';
+            zn = `<span class="zn ${cls} ellipsis"><i class="bi bi-hourglass-split"></i> Waiting</span>`;
+        }
+        return `<li class="feed-item${fresh ? ' fresh' : ''}">
+            <span><span class="ppill ${escapeHtml(t.portal)}">${escapeHtml(PORTAL_NAME[t.portal] || t.portal)}</span></span>
+            <span class="mono ellipsis">${escapeHtml(t.ticket_id)}</span>
+            <span class="ellipsis"><b>${escapeHtml(t.customer_name || t.account || '—')}</b>${t.ticket_type ? ' <span class="muted">· ' + escapeHtml(t.ticket_type) + '</span>' : ''}</span>
+            <span class="muted num">${escapeHtml(formatRelativeTime(t.created_at))}</span>
+            ${zn}
+        </li>`;
+    }).join('');
+    items.forEach(t => seenFeed.add(t.id));
+}
+
+// ---------- leaders ----------
+function renderLeaders(data) {
+    const staff = (data?.stats?.staff || []).filter(s => s.tickets_created > 0)
+        .sort((a, b) => b.tickets_created - a.tickets_created || b.on_time_pct - a.on_time_pct);
+    const ul = $('leadList');
+    if (!staff.length) {
+        ul.innerHTML = `<li class="empty">No Znuny tickets created yet today.</li>`;
+        $('leadSummary').textContent = '';
+        return;
+    }
+    const top = staff.slice(0, 5);
+    const max = top[0].tickets_created;
+    ul.innerHTML = top.map((s, i) => {
+        const pct = Math.round(s.on_time_pct || 0);
+        const cls = pct >= 80 ? 'good' : pct >= 50 ? 'warn' : 'bad';
+        return `<li class="lead-item">
+            <span class="rank${i < 3 ? ' r' + (i + 1) : ''}">${i + 1}</span>
+            <div class="ellipsis"><div class="lead-name ellipsis">${escapeHtml(s.name)}</div>
+                <div class="lead-bar"><div style="width:${(s.tickets_created / max) * 100}%"></div></div></div>
+            <span class="lead-count num">${s.tickets_created}</span>
+            <span class="ontime ${cls}">${pct}% on time</span>
+        </li>`;
+    }).join('');
+    $('leadSummary').textContent = `${staff.length} staff · ${staff.reduce((a, s) => a + s.tickets_created, 0)} tickets`;
+}
+
+// ---------- refresh loop ----------
+async function refresh() {
+    const day = todayMvt();
+    const [schedR, statsR, syncR, waitR, todayR, iczoR, zcioR, leadR] = await Promise.allSettled([
+        getJson('/api/admin/scheduler-status'),
+        getJson('/api/stats'),
+        getJson('/api/znuny-sync-status'),
+        getJson('/api/tickets?in_znuny=false&sort=created_asc&limit=7'),
+        getJson(`/api/tickets?include_completed=true&date_from=${day}&date_to=${day}&sort=created_desc&limit=1000`),
+        getJson('/api/tickets/znuny-open-isp-closed?limit=1000'),
+        getJson('/api/tickets/znuny-closed-isp-open?limit=1000'),
+        getJson(`/api/staff-stats-detailed?date_from=${day}&date_to=${day}`),
+    ]);
+    const ok = r => r.status === 'fulfilled' ? r.value : null;
+    if (ok(schedR)) sched = ok(schedR);
+
+    const stats = ok(statsR), sync = ok(syncR), todayList = ok(todayR);
+    try { if (stats) renderPortals(stats); } catch (e) { console.error(e); }
+    try { if (sync) renderAwait(sync, ok(waitR) || { tickets: [], total: 0 }); } catch (e) { console.error(e); }
+    try { if (stats) renderToday(stats, todayList?.tickets); } catch (e) { console.error(e); }
+    try { if (stats) renderMinis(stats, ok(iczoR), ok(zcioR)); } catch (e) { console.error(e); }
+    try { if (todayList) renderFeed(todayList.tickets); } catch (e) { console.error(e); }
+    try { renderLeaders(ok(leadR)); } catch (e) { console.error(e); }
+
+    if (stats && sync) {
+        lastOk = Date.now();
+        if (isOffHours()) setLive('idle', `Off hours · resumes ${startLabel()}`);
+        else if (sched && sched.running === false) setLive('bad', 'Scheduler stopped');
+        else setLive('good', 'Live');
+        $('lastUpdated').textContent = `Updated ${formatMaldivesDateTime(new Date().toISOString())} · refreshes every ${REFRESH_MS / 1000}s`;
+    } else if (!lastOk) {
+        setLive('bad', 'Server unreachable');
+    }
+}
+
+async function loadThresholds() {
+    try {
+        const d = await getJson('/api/settings/performance-thresholds');
+        if (d?.thresholds) thresholds = { ...thresholds, ...d.thresholds };
+    } catch (e) { /* keep defaults */ }
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+    buildPortalTiles();
+    tickClock();
+    setInterval(tickClock, 1000);
+    await loadThresholds();
+    await refresh();
+    setInterval(refresh, REFRESH_MS);
+    // A wall screen runs for days: reload now and then to pick up new app versions.
+    setTimeout(() => location.reload(), 6 * 60 * 60 * 1000);
+
+    $('themeBtn').addEventListener('click', () => {
+        const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', next);
+        localStorage.setItem('kioskTheme', next);
+    });
+});
+    </script>
+</body>
+</html>
