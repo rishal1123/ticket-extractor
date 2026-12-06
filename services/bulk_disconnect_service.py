@@ -124,6 +124,52 @@ def customer_user_of(row: dict) -> str:
     return (row.get("Compared as") or row.get("PortDescription") or "").strip()
 
 
+MAX_PREFIXES = 20
+MAX_PREFIX_LEN = 10
+
+
+def parse_prefixes(text: str) -> list[str]:
+    """The port-description prefixes the admin typed in the upload form's
+    textarea, comma separated ("M-, D-, C-"; they are not read from the
+    report). Longest first so "MN-" wins over "M". Raises BulkDisconnectError
+    on junk."""
+    found = []
+    for p in re.split(r"[,;\s]+", text or ""):
+        p = p.strip()
+        if p and p.upper() not in (f.upper() for f in found):
+            found.append(p)
+    if len(found) > MAX_PREFIXES:
+        raise BulkDisconnectError(f"More than {MAX_PREFIXES} prefixes.")
+    long = [p for p in found if len(p) > MAX_PREFIX_LEN]
+    if long:
+        raise BulkDisconnectError(f"Prefix too long: {long[0]} (at most {MAX_PREFIX_LEN} characters).")
+    return sorted(found, key=len, reverse=True)
+
+
+def strip_prefix(value: str, prefixes: list[str]) -> str:
+    """`value` without the first of `prefixes` it starts with (case ignored).
+    Only one prefix is removed, and never the whole value."""
+    for p in prefixes:
+        if len(value) > len(p) and value[:len(p)].upper() == p.upper():
+            return value[len(p):].strip()
+    return value
+
+
+def apply_prefixes(rows: list[dict], prefixes: list[str]) -> list[dict]:
+    """Ignore the admin's prefixes when matching a port description to the
+    customer user (the account): the stripped value goes in "Compared as",
+    which is what customer_user_of() reads, so it is carried into execute and
+    the page still shows the file's original PortDescription beside it."""
+    if not prefixes:
+        return rows
+    for row in rows:
+        base = customer_user_of(row)
+        stripped = strip_prefix(base, prefixes)
+        if stripped and stripped != base:
+            row["Compared as"] = stripped
+    return rows
+
+
 def isps_of(services: str) -> list[str]:
     """ISP keys named by the row's services ("g3: Medianet_MGMT, Medianet_WIFI")."""
     found = []

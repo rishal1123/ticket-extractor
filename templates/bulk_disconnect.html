@@ -21,9 +21,16 @@
             Upload the <code>bulk-delete-….xlsx</code> report from SMxCreator. For each <strong>deleted</strong> row,
             the port description is the Znuny customer user. It must exist in Znuny, its CustomerID (address) must be
             the row's ONT ID, and it must not already have a Disconnect ticket from the last 30 days.
+            If the port descriptions in SMx start with a prefix (such as <code>M-</code>, <code>D-</code>, <code>C-</code>),
+            type the prefixes you used in the box below, comma separated: they are ignored when matching the port description to the account.
             This step only reads from Znuny.
         </p>
         <form id="bdUploadForm" class="d-flex flex-wrap gap-2 align-items-center">
+            <div class="w-100">
+                <label class="form-label small mb-1" for="bdPrefixes">Prefixes used in the port descriptions (comma separated)</label>
+                <textarea class="form-control form-control-sm" style="max-width: 420px" id="bdPrefixes" rows="2"
+                          placeholder="M-, D-, C-" maxlength="200" autocomplete="off" spellcheck="false"></textarea>
+            </div>
             <input type="file" class="form-control form-control-sm" style="max-width: 420px" id="bdFile" accept=".xlsx" required>
             <button type="submit" class="btn btn-primary btn-sm" id="bdCheckBtn"><i class="bi bi-search me-1"></i>Check report</button>
         </form>
@@ -196,6 +203,7 @@
         try {
             const fd = new FormData();
             fd.append('file', file);
+            fd.append('prefixes', $('bdPrefixes').value);
             const res = await fetch('/api/admin/bulk-disconnect/check', { method: 'POST', body: fd });
             const data = await res.json().catch(() => ({}));
             if (!res.ok || !data.success) throw new Error(data.message || data.detail || `Upload failed (${res.status})`);

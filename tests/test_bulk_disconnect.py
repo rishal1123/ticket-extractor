@@ -147,6 +147,44 @@ class TestParse:
         assert [bd.ports_of(r) for r in rows] == ["1", "3", "", ""]
 
 
+class TestPrefixes:
+    def test_parse(self):
+        assert bd.parse_prefixes("M-, D-;C-  MN-") == ["MN-", "M-", "D-", "C-"]
+        assert bd.parse_prefixes("m-, M-") == ["m-"]
+        assert bd.parse_prefixes("") == []
+
+    def test_strip(self):
+        p = bd.parse_prefixes("M-, D-, C-")
+        assert bd.strip_prefix("D-40098164", p) == "40098164"
+        assert bd.strip_prefix("c-BB20052084", p) == "BB20052084"   # case ignored
+        assert bd.strip_prefix("40098164", p) == "40098164"
+        assert bd.strip_prefix("M-", p) == "M-"                      # never the whole value
+        assert bd.strip_prefix("M-D-123", p) == "D-123"              # only one prefix
+
+    def test_apply(self):
+        rows = bd.parse_report(xlsx([
+            ["A1", "D-40098164", None, "deleted", "g1 down", "g1: Dhiraagu_X", ""],
+            ["A2", "M-130406", "130406", "deleted", "g3 down", "g3: Medianet_MGMT", ""],  # SMx already did
+            ["A3", "C-555", "C-555", "deleted", "g1 down", "g1: Ooredoo_X", ""],
+            ["A4", "777", None, "deleted", "g1 down", "g1: Ooredoo_X", ""],
+        ]))
+        bd.apply_prefixes(rows, bd.parse_prefixes("M-, D-, C-"))
+        assert [bd.customer_user_of(r) for r in rows] == ["40098164", "130406", "555", "777"]
+        assert rows[0]["PortDescription"] == "D-40098164"
+        assert rows[3]["Compared as"] == ""
+
+    def test_execute_uses_the_stripped_login(self):
+        lookup = FakeLookup()
+        jobs = jobs_with(lookup)
+        rows = bd.apply_prefixes(bd.parse_report(xlsx(
+            [["H11-14-11", "D-40098164", None, "deleted", "g4 down", "g4: Ooredoo_X", ""]])), ["D-"])
+        check = jobs.start_check(rows, "r.xlsx", wait=True)
+        assert check["rows"][0]["blockers"] == []
+        run = jobs.start_execute(check["id"], [0], invalidate=False, wait=True)
+        assert run["rows"][0]["status"] == "closed"
+        assert lookup.created[0][0]["CustomerUser"] == "40098164"
+
+
 def test_customer_info_page_text():
     text = ("Customer User Information Center — \"40098164 Abdulla Arif\" <40098164@ooredoo.mv>\nSettings\n"
             "Customer User Information\nFirstname:\n\n40098164\n\nLastname:\n\nAbdulla Arif\n\nUsername:\n"
@@ -351,6 +389,29 @@ class TestEndpoints:
         res = client.post("/api/admin/bulk-disconnect/check", headers={"X-Admin-Password": "admin123"},
                           files={"file": ("b.xlsx", xlsx(SAMPLE), "application/octet-stream")})
         assert res.status_code == 200
+
+    def test_prefixes_are_ignored_when_matching(self, client, isolated_db_path, fake_jobs):
+        jobs, lookup = fake_jobs
+        rows = [["H11-14-11", "D-40098164", None, "deleted", "g4 down", "g4: Ooredoo_X", ""]]
+        res = client.post("/api/admin/bulk-disconnect/check", headers={"X-Admin-Password": "admin123"},
+                          data={"prefixes": "M-, D-"},
+                          files={"file": ("b.xlsx", xlsx(rows), "application/octet-stream")})
+        assert res.status_code == 200
+        import time
+        job = jobs.get(res.json()["job_id"])
+        for _ in range(50):
+            if job["status"] != "running":
+                break
+            time.sleep(0.05)
+        row = job["rows"][0]
+        assert row["customer_user"] == "40098164" and row["blockers"] == []
+        assert row["PortDescription"] == "D-40098164"
+
+    def test_bad_prefixes_rejected(self, client, isolated_db_path, fake_jobs):
+        res = client.post("/api/admin/bulk-disconnect/check", headers={"X-Admin-Password": "admin123"},
+                          data={"prefixes": "WAYTOOLONGPREFIX-"},
+                          files={"file": ("b.xlsx", xlsx(SAMPLE), "application/octet-stream")})
+        assert res.status_code == 400 and "too long" in res.json()["message"]
 
     def test_sign_out_revokes_access(self, client, isolated_db_path, fake_jobs):
         self._login(client)

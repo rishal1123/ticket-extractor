@@ -7,7 +7,7 @@ import os
 import secrets
 import tempfile
 
-from fastapi import APIRouter, HTTPException, Query, Request, Depends, Header, UploadFile, File
+from fastapi import APIRouter, HTTPException, Query, Request, Depends, Header, UploadFile, File, Form
 from fastapi.responses import JSONResponse, FileResponse
 from starlette.background import BackgroundTask
 from typing import Optional
@@ -531,15 +531,19 @@ def _require_admin(request: Request, x_admin_password: str, db: Database) -> Non
 
 @router.post("/bulk-disconnect/check")
 async def bulk_disconnect_check(request: Request, file: UploadFile = File(...),
+                                prefixes: str = Form(default=""),
                                 x_admin_password: str = Header(default=""),
                                 db: Database = Depends(get_db)):
     """Step 1, read-only: parse an SMx bulk-delete report and check every row
-    against Znuny. Returns a job id; nothing is created."""
-    from services.bulk_disconnect_service import BulkDisconnectError, get_jobs, parse_report
+    against Znuny. `prefixes` ("M-, D-, C-") are the port-description prefixes
+    used in SMx, ignored when matching the port description to the account.
+    Returns a job id; nothing is created."""
+    from services.bulk_disconnect_service import (BulkDisconnectError, apply_prefixes, get_jobs,
+                                                  parse_prefixes, parse_report)
     _require_admin(request, x_admin_password, db)
     data = await file.read()
     try:
-        rows = parse_report(data)
+        rows = apply_prefixes(parse_report(data), parse_prefixes(prefixes))
     except BulkDisconnectError as e:
         return JSONResponse(status_code=400, content={"success": False, "message": str(e)})
     name = os.path.basename(file.filename or "report.xlsx")[:120]
