@@ -773,6 +773,7 @@ Key points:
 | `scripts/fix_bot_creator_attribution.py` | `migration_fix_bot_creator_attribution_v2` flag | DB-only, fast |
 | `scripts/fix_dhiraagu_id_account_swap.py` | none — idempotent by detection | Un-swaps Dhiraagu `ticket_id`/`account` and merges the duplicate rows that swap created (see the Dhiraagu field-mapping note). Unflagged on purpose so later restarts catch rows whose `raw_dump` arrived after an earlier run; backs the DB up only when it will actually change something. Covered by `tests/test_fix_dhiraagu_swap.py` |
 | `scripts/fix_medianet_contact_fields.py` | none — only ever fills empty columns | Recovers NULL Medianet `account`/`customer_name` from `raw_dump` (see the Medianet account-number note). Unflagged so later restarts catch rows whose dump arrived later — the dump pass backfills only 5 older tickets per cycle. Covered by `tests/test_fix_medianet_contact_fields.py` |
+| `scripts/fix_site_visit_staff_names.py` | `migration_normalize_site_visit_staff_names_v1` flag | Normalises existing `site_visits.assigned_to` names and rebuilds the affected daily staff snapshots; backs the DB up only when something changes. Covered by `tests/test_staff_names.py` |
 
 Local (non-Docker) runs start via `python app.py` and therefore **skip** these — run the relevant script by hand after pulling a production DB copy.
 
@@ -1057,6 +1058,10 @@ The application tracks site visits extracted from Znuny "OAN Site Visit Arranged
 - **Staff Performance Table**: Per-staff breakdown with visit counts and durations
 - **Visits Table**: Date, Time, Assigned To, Provider, Site Type, Status, Extracted, Duration, Znuny link, Edit button (admin only)
 - **Edit Modal**: Update date, time, assigned staff, status
+
+### Assigned staff names
+
+Names are typed by hand in the Znuny article, so `utils/staff_names.py` `normalize_assigned_to()` is applied wherever `site_visits.assigned_to` is written (sync, edit modal, staff merge) and to the staff filter: `maah`, `maaH` and `@Maah.` are all stored as `Maah`. Special characters are removed, each word is capitalised, and several people (separated by `,` `@` `/` `&` `and` or `[1]` markers) become `Maah, Ayan`. Staff stats match these names to Znuny creators by the same normalised form and show the creator's spelling.
 
 ### Site Visit Completion & Duration
 

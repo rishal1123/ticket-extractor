@@ -41,6 +41,7 @@ import httpx
 from config import Config
 from models.znuny import SiteVisit, ZnunyArticle, ZnunyTicketDetails
 from utils.logger import get_logger
+from utils.staff_names import normalize_assigned_to
 
 # Maldives timezone (UTC+5). Znuny's system timezone (OTRSTimeZone) is UTC, so the
 # REST API returns timestamps in UTC -- they must be converted to Maldives time.
@@ -148,17 +149,7 @@ def parse_site_visit_article(article: ZnunyArticle, znuny_ticket_id: str) -> Sit
     # Assigned to - may have multiple staff: "@maah", "@aslan @ayan", "aslan  @ayan"
     assigned_match = re.search(r"Assigned to:\s*(.+?)(?:\n|$)", body, re.IGNORECASE)
     if assigned_match:
-        raw = assigned_match.group(1).strip()
-        # Split on @ to extract individual names, then rejoin with comma. Some
-        # articles number the assignees as a list ("[1] @raidh [2] @ayan"), so
-        # strip "[n]" markers and drop tokens that are only a number marker.
-        names = []
-        for part in re.split(r'\s*@\s*', raw):
-            cleaned = re.sub(r'\[\s*\d+\s*\]', ' ', part)   # remove [1], [2], ...
-            cleaned = re.sub(r'\s+', ' ', cleaned).strip(' .,;:-')
-            if cleaned:
-                names.append(cleaned)
-        assigned_to = ", ".join(names)
+        assigned_to = normalize_assigned_to(assigned_match.group(1))
 
     # Get visit date from article creation date
     visit_date = ""

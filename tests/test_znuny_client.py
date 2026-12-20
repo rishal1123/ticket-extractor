@@ -94,7 +94,7 @@ class TestParseSiteVisitArticle:
         assert visit.site_type == "Fault ( no BB)"
         assert visit.service_provider == "ooredoo"
         assert visit.scheduled_time == "11:30"
-        assert visit.assigned_to == "maah"
+        assert visit.assigned_to == "Maah"
         assert visit.visit_date == "2026-08-15"
 
     def test_time_now_uses_article_created_at(self):
@@ -110,7 +110,7 @@ class TestParseSiteVisitArticle:
         article = _article(subject="OAN Site Visit Arranged", body=body)
 
         visit = parse_site_visit_article(article, "ZNY1")
-        assert visit.assigned_to == "raidh, ayan"
+        assert visit.assigned_to == "Raidh, Ayan"
 
     def test_service_provider_inferred_from_subject_when_absent(self):
         body = "Site Type: Fault\n"

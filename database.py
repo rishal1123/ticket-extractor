@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from models.ticket import Ticket
 from config import Config
 from utils.logger import get_logger
+from utils.staff_names import normalize_assigned_to
 
 logger = get_logger("database")
 
@@ -1899,9 +1900,10 @@ class Database:
                 GROUP BY assigned_to
             """, site_visits_params)
 
+            known = self._names_by_normalized(staff_tickets)
             for row in cursor.fetchall():
                 # Split multi-staff assigned_to and attribute visit to each person
-                names = [n.strip() for n in (row["staff"] or "").split(",") if n.strip()]
+                names = self._visit_staff(row["staff"], known)
                 for staff in names:
                     if staff not in staff_tickets:
                         staff_tickets[staff] = {
@@ -2037,9 +2039,9 @@ class Database:
                 WHERE assigned_to IS NOT NULL AND assigned_to != ''{sql}
                 GROUP BY assigned_to
             """, p)
+            known = self._names_by_normalized(staff)
             for row in cursor.fetchall():
-                names = [n.strip() for n in (row["name"] or "").split(",") if n.strip()]
-                for nm in names:
+                for nm in self._visit_staff(row["name"], known):
                     r = rec(nm)
                     r["site_visits_total"] += row["total"]
                     r["site_visits_completed"] += (row["completed"] or 0)
@@ -2070,6 +2072,19 @@ class Database:
                 "date_from": date_from,
                 "date_to": date_to,
             }
+
+    @staticmethod
+    def _names_by_normalized(names) -> dict:
+        """Map each name's normalised form to the name as Znuny spells it."""
+        return {normalize_assigned_to(n): n for n in names}
+
+    @staticmethod
+    def _visit_staff(assigned_to: str, known: dict) -> list:
+        """The people in a site visit's assigned_to. One who is also in `known`
+        (_names_by_normalized) gets that spelling, so a person's visits and
+        tickets are counted on the same row."""
+        names = [n.strip() for n in (assigned_to or "").split(",") if n.strip()]
+        return [known.get(normalize_assigned_to(n), n) for n in names]
 
     @staticmethod
     def _compute_staff_day(cursor, date_str: str) -> dict:
@@ -2108,62 +2123,66 @@ class Database:
             WHERE assigned_to IS NOT NULL AND assigned_to != '' AND DATE(visit_date) = ?
             GROUP BY assigned_to
         """, (date_str,))
+        known = Database._names_by_normalized(agg)
         for row in cursor.fetchall():
-            for nm in [n.strip() for n in (row["name"] or "").split(",") if n.strip()]:
+            for nm in Database._visit_staff(row["name"], known):
                 r = rec(nm)
                 r["sv_total"] += row["total"]
                 r["sv_done"] += (row["completed"] or 0)
 
         return agg
 
-    def cleanup_site_visit_assignees(self) -> dict:
-        """One-time fix: strip '[n]' list markers (e.g. "[1] @raidh [2] @ayan")
-        from site_visits.assigned_to — these created a bogus "[1]" staff member.
-        Then drop bogus snapshot rows and rebuild the affected days so the real
-        assignees get credited. Idempotent — safe to run more than once."""
-        import re
-
-        def _clean(raw: str) -> str:
-            names = []
-            for part in re.split(r'[,@]', raw or ''):
-                c = re.sub(r'\[\s*\d+\s*\]', ' ', part)   # remove [1], [2], ...
-                c = re.sub(r'\s+', ' ', c).strip(' .,;:-')
-                if c and not c.isdigit():
-                    names.append(c)
-            return ", ".join(names)
-
+    def cleanup_site_visit_assignees(self, dry_run: bool = False) -> dict:
+        """Rewrite every site_visits.assigned_to to its normalised form (see
+        utils/staff_names.py), then rebuild the daily staff snapshots of the
+        affected days. Idempotent. With dry_run, only reports what would change."""
         fixed = []
-        affected_dates = set()
+        dates = set()
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT id, assigned_to, visit_date FROM site_visits WHERE assigned_to LIKE '%[%'")
+            cursor.execute("""
+                SELECT id, assigned_to, visit_date FROM site_visits
+                WHERE assigned_to IS NOT NULL AND assigned_to != ''
+            """)
             for r in cursor.fetchall():
-                new = _clean(r["assigned_to"])
-                if new != (r["assigned_to"] or ""):
+                new = normalize_assigned_to(r["assigned_to"])
+                if new == r["assigned_to"]:
+                    continue
+                fixed.append({"id": r["id"], "old": r["assigned_to"], "new": new})
+                if r["visit_date"]:
+                    dates.add(str(r["visit_date"])[:10])
+                if not dry_run:
                     cursor.execute(
                         "UPDATE site_visits SET assigned_to = ?, updated_at = ? WHERE id = ?",
                         (new, now_maldives(), r["id"])
                     )
-                    fixed.append({"id": r["id"], "old": r["assigned_to"], "new": new})
-                    if r["visit_date"]:
-                        affected_dates.add(str(r["visit_date"])[:10])
-            # Drop any leftover bogus snapshot rows whose staff name is a marker.
-            cursor.execute("DELETE FROM staff_performance_daily WHERE staff_name LIKE '%[%'")
-            snap_deleted = cursor.rowcount
 
-        # Rebuild affected days from the cleaned data (own connection; runs after
-        # the UPDATE above has committed).
-        for d in sorted(affected_dates):
-            try:
+            # Also the days whose snapshot still credits visits to an old
+            # spelling, so a run interrupted before the rebuild can be repeated.
+            cursor.execute("""
+                SELECT DISTINCT staff_name, date FROM staff_performance_daily
+                WHERE site_visits_total > 0
+            """)
+            for r in cursor.fetchall():
+                if normalize_assigned_to(r["staff_name"]) != r["staff_name"]:
+                    dates.add(str(r["date"])[:10])
+
+            # Bogus snapshot rows whose staff name is a "[1]" list marker.
+            snap_deleted = 0
+            if not dry_run:
+                cursor.execute("DELETE FROM staff_performance_daily WHERE staff_name LIKE '%[%'")
+                snap_deleted = cursor.rowcount
+
+        # Own connection, so this runs after the UPDATE above has committed.
+        if not dry_run:
+            for d in sorted(dates):
                 self.generate_staff_daily_snapshot(d)
-            except Exception:
-                pass
 
         return {
             "rows_fixed": len(fixed),
             "details": fixed,
             "snapshot_rows_deleted": snap_deleted,
-            "dates_regenerated": sorted(affected_dates),
+            "dates_regenerated": sorted(dates),
         }
 
     def generate_staff_daily_snapshot(self, date_str: str) -> int:
@@ -2478,6 +2497,7 @@ class Database:
         Dedup: if a visit already exists for the same ticket+date from a different
         article that has richer data (non-empty assigned_to), skip this insert.
         """
+        assigned_to = normalize_assigned_to(assigned_to)
         now = now_maldives()
         with self._get_connection() as conn:
             # Dedup check: skip if a better record already exists for same ticket+date
@@ -2697,7 +2717,8 @@ class Database:
                 params.append(date_to)
             if assigned_to:
                 # Match individual staff within comma-separated assigned_to
-                query += " AND (sv.assigned_to = ? OR sv.assigned_to LIKE ? OR sv.assigned_to LIKE ? OR sv.assigned_to LIKE ?)"
+                assigned_to = normalize_assigned_to(assigned_to) or assigned_to
+                query += " AND (sv.assigned_to = ? COLLATE NOCASE OR sv.assigned_to LIKE ? OR sv.assigned_to LIKE ? OR sv.assigned_to LIKE ?)"
                 params.extend([assigned_to, f"{assigned_to}, %", f"%, {assigned_to}", f"%, {assigned_to}, %"])
             if status:
                 query += " AND sv.status = ?"
@@ -2879,7 +2900,7 @@ class Database:
 
             if "assigned_to" in data:
                 updates.append("assigned_to = ?")
-                params.append(data["assigned_to"])
+                params.append(normalize_assigned_to(data["assigned_to"]) or None)
 
             if "status" in data:
                 updates.append("status = ?")
@@ -4104,9 +4125,9 @@ class Database:
                 WHERE assigned_to IS NOT NULL AND assigned_to != ''
                 GROUP BY assigned_to
             """)
+            known = self._names_by_normalized(staff_data)
             for row in cursor.fetchall():
-                names = [n.strip() for n in (row["name"] or "").split(",") if n.strip()]
-                for name in names:
+                for name in self._visit_staff(row["name"], known):
                     if name not in staff_data:
                         staff_data[name] = {"name": name, "isp_tickets": 0, "znuny_tickets": 0, "articles": 0, "site_visits": 0}
                     staff_data[name]["site_visits"] += row["count"]
@@ -4164,10 +4185,11 @@ class Database:
             preview["affected"]["articles"] = cursor.fetchone()["count"]
 
             # Count affected site visits (including multi-staff assignments)
+            visit_source = normalize_assigned_to(source_name) or source_name
             cursor.execute("""
                 SELECT COUNT(*) as count FROM site_visits
                 WHERE assigned_to = ? OR assigned_to LIKE ? OR assigned_to LIKE ? OR assigned_to LIKE ?
-            """, (source_name, f"{source_name}, %", f"%, {source_name}", f"%, {source_name}, %"))
+            """, (visit_source, f"{visit_source}, %", f"%, {visit_source}", f"%, {visit_source}, %"))
             preview["affected"]["site_visits"] = cursor.fetchone()["count"]
 
             # Count affected staff performance daily
@@ -4225,21 +4247,24 @@ class Database:
             result["updated"]["articles"] = cursor.rowcount
 
             # 5. Update site visits (assigned_to) - handle multi-staff assignments
+            # assigned_to holds normalised names, so both names are normalised here
             now = now_maldives()
+            visit_source = normalize_assigned_to(source_name) or source_name
+            visit_target = normalize_assigned_to(target_name) or target_name
             # Exact match (single staff)
             cursor.execute("""
                 UPDATE site_visits SET assigned_to = ?, updated_at = ?
                 WHERE assigned_to = ?
-            """, (target_name, now, source_name))
+            """, (visit_target, now, visit_source))
             sv_count = cursor.rowcount
             # Multi-staff: replace source_name within comma-separated values
             cursor.execute("""
                 SELECT id, assigned_to FROM site_visits
                 WHERE assigned_to LIKE ? OR assigned_to LIKE ? OR assigned_to LIKE ?
-            """, (f"{source_name}, %", f"%, {source_name}", f"%, {source_name}, %"))
+            """, (f"{visit_source}, %", f"%, {visit_source}", f"%, {visit_source}, %"))
             for row in cursor.fetchall():
                 names = [n.strip() for n in row["assigned_to"].split(",")]
-                new_names = [target_name if n == source_name else n for n in names]
+                new_names = [visit_target if n == visit_source else n for n in names]
                 # Deduplicate (in case target already in the list)
                 seen = set()
                 deduped = [n for n in new_names if n not in seen and not seen.add(n)]

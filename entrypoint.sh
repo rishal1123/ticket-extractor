@@ -201,6 +201,13 @@ python scripts/fix_dhiraagu_id_account_swap.py --apply || echo "WARN: Dhiraagu i
 echo "Checking Medianet contact-field recovery..."
 python scripts/fix_medianet_contact_fields.py --apply || echo "WARN: Medianet contact-field recovery failed; will retry on next restart"
 
+# One-time repair: make site-visit staff names consistent ("maah", "maaH" and
+# "@Maah." all become "Maah") and rebuild the affected daily staff snapshots. New
+# visits are stored that way already (utils/staff_names.py). DB-only and fast;
+# tracks its own completion (migration_normalize_site_visit_staff_names_v1).
+echo "Checking one-time site-visit staff name cleanup..."
+python scripts/fix_site_visit_staff_names.py --apply || echo "WARN: site-visit staff name cleanup failed; will retry on next restart"
+
 # Remove stale Chrome profile locks (SingletonLock/SingletonCookie/SingletonSocket)
 # left in the persistent browser sessions by a previous container. These live on
 # the named volume, so on a container RECREATE the new container has a different

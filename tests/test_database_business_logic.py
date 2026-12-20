@@ -90,7 +90,7 @@ class TestMergeStaffNames:
         assert result["updated"]["site_visits"] == 1
         with temp_db._get_connection() as conn:
             row = conn.execute("SELECT assigned_to FROM site_visits WHERE znuny_ticket_id = 'ZNY1'").fetchone()
-        assert row["assigned_to"] == "SV New"
+        assert row["assigned_to"] == "Sv New"  # visit names are stored normalised
 
     def test_merge_performance_daily_overlapping_date_keeps_target_row(self, temp_db):
         with temp_db._get_connection() as conn:
