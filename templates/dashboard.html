@@ -1292,12 +1292,16 @@ function updateExtractionInfo(portal, info) {
         return;
     }
 
-    const statusClass = info.status === 'success' ? 'success' : 'failed';
-    const statusText = info.status === 'success' ? 'OK' : 'Fail';
+    // Once stale, the last result is history, not the portal's state: a green
+    // "OK" beside "Stale" reads as a contradiction, so say "Last run OK" muted.
+    const ok = info.status === 'success';
+    const statusEl = isStale
+        ? `<small class="text-muted">Last run ${ok ? 'OK' : 'failed'}</small>`
+        : `<small class="extraction-status ${ok ? 'success' : 'failed'}">${ok ? 'OK' : 'Fail'}</small>`;
     const timeStr = info.extracted_at ? formatRelativeTime(info.extracted_at) : '--';
 
     el.innerHTML = `
-        <small class="extraction-status ${statusClass}">${statusText}</small>
+        ${statusEl}
         <small class="text-muted d-block" title="${info.extracted_at || ''}">${timeStr}</small>
         ${statusLine}
     `;

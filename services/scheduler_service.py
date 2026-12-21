@@ -103,6 +103,10 @@ class SchedulerService:
                 logger.error(f"Extraction failed for {config.name}: {e}")
                 results.append({"portal": config.name, "status": "failed", "error": str(e)})
                 db.log_system("error", f"extractor.{config.name}", f"Extraction failed: {e}")
+                # run() writes the extraction log itself; an error escaping it
+                # skipped that, leaving the portal's card on its last "OK" until
+                # it went stale. Record the failure so the card says why.
+                db.log_extraction(config.name, "failed", error_message=f"{type(e).__name__}: {e}")
 
             time.sleep(2)  # Small delay between portals
 
@@ -655,6 +659,30 @@ class SchedulerService:
             return
         self._znuny_sync_event.set()
 
+    def _guarded(self, job):
+        """`job` for the `schedule` library, made unable to kill the loop.
+
+        `schedule` doesn't catch a job's error: it escapes run_pending() and
+        ends the loop thread, so every timer stops -- extraction and sync are
+        never signalled again and the health/staleness checks (which run in
+        that same thread) never notice. A single "database is locked" in a
+        job's DB read was enough. Errors are logged and the job keeps its
+        next run."""
+        name = getattr(job, "__name__", "job")
+
+        def run():
+            try:
+                return job()
+            except Exception as e:
+                logger.error(f"Scheduled job {name} failed: {type(e).__name__}: {e}")
+                try:
+                    Database().log_system("error", "scheduler",
+                                          f"Scheduled job {name} failed: {type(e).__name__}: {e}")
+                except Exception:
+                    pass
+        run.__name__ = name
+        return run
+
     def _scheduler_loop(self):
         """Background scheduler loop with separate extraction and sync jobs."""
         logger.info(
@@ -686,10 +714,10 @@ class SchedulerService:
 
         # Clean up old logs on startup and daily
         self._cleanup_old_logs()
-        schedule.every().day.at("00:00").do(self._cleanup_old_logs)
+        schedule.every().day.at("00:00").do(self._guarded(self._cleanup_old_logs))
 
         # Customer performance report: regenerate daily, and once on startup if missing
-        schedule.every().day.at("01:00").do(self._generate_customer_report)
+        schedule.every().day.at("01:00").do(self._guarded(self._generate_customer_report))
         try:
             from services.customer_report_service import CustomerReportService
             if not CustomerReportService.report_exists():
@@ -698,21 +726,21 @@ class SchedulerService:
             logger.error(f"Startup customer report check failed: {e}")
 
         # Schedule periodic jobs (just signal the persistent workers)
-        schedule.every(self._extraction_interval).minutes.do(self._extraction_job)
-        schedule.every(self._znuny_sync_interval).minutes.do(self._znuny_sync_job)
-        schedule.every(5).minutes.do(self._worker_health_check)
+        schedule.every(self._extraction_interval).minutes.do(self._guarded(self._extraction_job))
+        schedule.every(self._znuny_sync_interval).minutes.do(self._guarded(self._znuny_sync_job))
+        schedule.every(5).minutes.do(self._guarded(self._worker_health_check))
         # Restart browsers ONLY when extraction has been stale for >=15 min.
-        schedule.every(5).minutes.do(self._check_browser_staleness)
+        schedule.every(5).minutes.do(self._guarded(self._check_browser_staleness))
         # Every 1 min: link active ISP tickets to Znuny + refresh their last comment
-        schedule.every(1).minutes.do(self._quick_isp_check)
+        schedule.every(1).minutes.do(self._guarded(self._quick_isp_check))
         # Every 5 min: check active ISP tickets' addresses for an ONT in SMX (NocBot)
-        schedule.every(5).minutes.do(self._check_ont_status)
+        schedule.every(5).minutes.do(self._guarded(self._check_ont_status))
         # Freeze the completed day's per-staff snapshot once at midnight (today is
         # served live by the page; the creator sweep refreshes prior snapshots).
-        schedule.every().day.at("00:30").do(self._generate_staff_snapshots)
+        schedule.every().day.at("00:30").do(self._guarded(self._generate_staff_snapshots))
         # Daily container restart (Admin > Config, disabled by default) - checked
         # every minute so a changed restart hour takes effect immediately.
-        schedule.every(1).minutes.do(self._check_container_restart)
+        schedule.every(1).minutes.do(self._guarded(self._check_container_restart))
 
         # Run both immediately on start
         self._extraction_job()
@@ -721,7 +749,10 @@ class SchedulerService:
         self._generate_staff_snapshots()
 
         while self._running:
-            schedule.run_pending()
+            try:
+                schedule.run_pending()
+            except Exception as e:  # backstop: _guarded() should already catch it
+                logger.error(f"Scheduler loop error (continuing): {type(e).__name__}: {e}")
             time.sleep(1)
 
         logger.info("Scheduler stopped")
