@@ -46,7 +46,12 @@
     <div class="card-body">
         <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
             <h6 class="mb-0"><i class="bi bi-list-check me-1"></i>2. Review and approve</h6>
-            <div class="small" id="bdSummary"></div>
+            <div class="d-flex flex-wrap align-items-center gap-2">
+                <div class="small" id="bdSummary"></div>
+                <a class="btn btn-outline-secondary btn-sm" id="bdCheckDownload" href="#" download hidden
+                   title="The uploaded report with each row's check result added">
+                    <i class="bi bi-download me-1"></i>Download .xlsx</a>
+            </div>
         </div>
         <div class="table-responsive">
             <table class="table table-sm align-middle mb-2" id="bdTable">
@@ -78,7 +83,12 @@
 
 <div class="card mt-3" id="bdResultCard" hidden>
     <div class="card-body">
-        <h6 class="mb-2"><i class="bi bi-clipboard-check me-1"></i>3. Result</h6>
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+            <h6 class="mb-0"><i class="bi bi-clipboard-check me-1"></i>3. Result</h6>
+            <a class="btn btn-primary btn-sm" id="bdResultDownload" href="#" download hidden
+               title="Everything in the uploaded report, plus each row's check result and Znuny ticket">
+                <i class="bi bi-file-earmark-arrow-down me-1"></i>Download report with tickets (.xlsx)</a>
+        </div>
         <div id="bdResultProgress" class="small mb-2"></div>
         <div class="table-responsive">
             <table class="table table-sm mb-0" id="bdResultTable">
@@ -115,6 +125,8 @@
     const $ = id => document.getElementById(id);
     const ISP = { dhiraagu: 'Dhiraagu', ooredoo: 'Ooredoo', medianet: 'Medianet', rol: 'ROL' };
     let check = null;
+
+    const reportUrl = jobId => `/api/admin/bulk-disconnect/jobs/${encodeURIComponent(jobId)}/report.xlsx`;
 
     function showError(msg) { $('bdError').textContent = msg; $('bdError').hidden = !msg; }
 
@@ -169,6 +181,8 @@
             : '';
         $('bdSelectAll').checked = false;
         $('bdSelectAll').disabled = !ready;
+        $('bdCheckDownload').href = reportUrl(job.id);
+        $('bdCheckDownload').hidden = !job.has_source;
         $('bdCheckCard').hidden = false;
         updateSelection();
     }
@@ -197,6 +211,7 @@
         $('bdCheckBtn').disabled = true;
         $('bdCheckCard').hidden = true;
         $('bdResultCard').hidden = true;
+        $('bdResultDownload').hidden = true;
         $('bdProgress').hidden = false;
         $('bdProgressText').textContent = 'Uploading…';
         $('bdProgressBar').style.width = '0%';
@@ -249,8 +264,11 @@
             document.querySelectorAll('.bd-row, #bdSelectAll, #bdInvalidate').forEach(el => { el.disabled = true; });
             updateSelection();
             $('bdResultCard').hidden = false;
+            $('bdResultDownload').hidden = true;
             const job = await poll(data.job_id, renderResult);
             if (job.status === 'failed') showError('The run stopped: ' + job.error);
+            $('bdResultDownload').href = reportUrl(check.id);
+            $('bdResultDownload').hidden = !check.has_source;
         } catch (err) {
             showError(err.message);
         } finally {

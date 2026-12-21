@@ -8,7 +8,7 @@ import secrets
 import tempfile
 
 from fastapi import APIRouter, HTTPException, Query, Request, Depends, Header, UploadFile, File, Form
-from fastapi.responses import JSONResponse, FileResponse
+from fastapi.responses import JSONResponse, FileResponse, Response
 from starlette.background import BackgroundTask
 from typing import Optional
 
@@ -547,7 +547,7 @@ async def bulk_disconnect_check(request: Request, file: UploadFile = File(...),
     except BulkDisconnectError as e:
         return JSONResponse(status_code=400, content={"success": False, "message": str(e)})
     name = os.path.basename(file.filename or "report.xlsx")[:120]
-    job = get_jobs().start_check(rows, name)
+    job = get_jobs().start_check(rows, name, source=data)
     return {"success": True, "job_id": job["id"]}
 
 
@@ -560,6 +560,23 @@ async def bulk_disconnect_job(job_id: str, request: Request, x_admin_password: s
     if not job:
         raise HTTPException(status_code=404, detail="Job not found or expired")
     return job
+
+
+@router.get("/bulk-disconnect/jobs/{job_id}/report.xlsx")
+async def bulk_disconnect_report(job_id: str, request: Request, x_admin_password: str = Header(default=""),
+                                 db: Database = Depends(get_db)):
+    """The uploaded report with each row's check result and Disconnect ticket
+    (number, link, title, outcome) added as columns. `job_id` is the check, or
+    the execute run started from it."""
+    from services.bulk_disconnect_service import BulkDisconnectError, get_jobs
+    _require_admin(request, x_admin_password, db)
+    try:
+        filename, content = get_jobs().results_workbook(job_id)
+    except BulkDisconnectError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    return Response(content=content,
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 @router.post("/bulk-disconnect/execute")

@@ -471,6 +471,7 @@ HTTP route handlers with dependency injection:
 | `/api/admin/bulk-disconnect/check` | POST | Upload an SMx bulk-delete report; starts the read-only check job |
 | `/api/admin/bulk-disconnect/jobs/{id}` | GET | Check/execute job status and rows |
 | `/api/admin/bulk-disconnect/execute` | POST | `{check_id, rows, confirm_count, invalidate}`: create + close the approved rows |
+| `/api/admin/bulk-disconnect/jobs/{id}/report.xlsx` | GET | The uploaded report with each row's check result and ticket added (check id or its execute id) |
 | `/api/admin/session` | GET | `{signed_in}`: is this browser's `admin_session` cookie valid |
 | `/api/admin/change-password` | POST | Change admin password |
 | `/api/admin/login-summary` | GET | Portal login statistics |
@@ -634,6 +635,7 @@ Creates and closes Znuny **Disconnect** tickets from an SMxCreator bulk-delete r
   - It is then closed with `PATCH /Ticket/:id` (TicketUpdate, `ZnunyClient.update_ticket`, creation account): State `Closed Successful` plus the internal `Close - Configured - Disconnect` note.
 - **Optional `invalid-temporarily`.** The standard close note says the customer user's Valid was changed. That needs an agent with admin access to Customer Users (`set_customer_user_valid`); `extractionbot` doesn't have it, so the option is disabled for that account. The close note only claims the change when it actually happened. The note also leaves out the hand-made notes' "Updated in Service Provider Portal", because this doesn't touch the ISP portals.
 - **Results:** `closed`, `skipped` (the re-check blocked it), `failed` (TicketCreate refused) or `not_closed` (created but the close failed; the ticket link is shown so it can be closed by hand). Each one is written to `system_logs` (source `bulk_disconnect`).
+- **Download (`report.xlsx`):** the check keeps the uploaded file's bytes in memory with the job (same 6h expiry), and `parse_report` records each row's spreadsheet row (`_row`). `build_results_workbook()` reopens the upload, keeps every sheet, column and row as it was, and adds `RESULT_HEADERS` columns to the report sheet: customer user, ISP, Znuny name/CustomerID, check result and reasons, then the run's result, ticket number and URL (hyperlinked), title, whether the customer user was set invalid-temporarily, and the message. Before a run, Result reads "Not sent to Znuny"; rows left unticked read "Not selected". Columns already headed with those names (a results file uploaded again) are overwritten, not duplicated. Text starting with `=` is stored as text, never as a formula. The page shows the link on the check card and, once the run finishes, on the Result card.
 - The old `Batch Disconnection` Type, a single roll-up ticket per billing batch, is not used; current practice is one `Disconnect` ticket per customer.
 
 ### Portal format caution ("Format changed?")

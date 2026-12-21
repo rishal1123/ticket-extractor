@@ -533,3 +533,138 @@ def test_article_values_are_html_escaped():
     assert "Dhiraagu_A&amp;B" in article["Body"] and "H&lt;1&gt;" in article["Body"]
     text = bd.html_to_text(article["Body"])
     assert text.splitlines()[0] == "Dhiraagu - Disconnect" and "Customer Name: <script>x</script>" in text
+
+
+# --------------------------------------------------------------------------- #
+# Results workbook: the upload plus each row's check and ticket
+# --------------------------------------------------------------------------- #
+def _sheet(data, sheet="Status"):
+    wb = openpyxl.load_workbook(io.BytesIO(data))
+    ws = wb[sheet]
+    rows = [[c.value for c in r] for r in ws.iter_rows()]
+    return wb, ws, rows
+
+
+def _checked_with_source(lookup, rows=SAMPLE):
+    jobs = jobs_with(lookup)
+    data = xlsx(rows)
+    job = jobs.start_check(bd.parse_report(data), "bulk-delete-20261203-113842-abc.xlsx", wait=True,
+                           source=data)
+    assert job["status"] == "done", job["error"]
+    return jobs, job
+
+
+class TestResultsWorkbook:
+    def test_check_only_keeps_the_upload_and_adds_the_check(self):
+        jobs, check = _checked_with_source(FakeLookup())
+        name, data = jobs.results_workbook(check["id"])
+        assert name == "bulk-delete-20261203-113842-abc-tickets.xlsx"
+        _, ws, rows = _sheet(data)
+        header = rows[0]
+        assert header[:7] == HEADER and tuple(header[7:]) == bd.RESULT_HEADERS
+        for original, got in zip(SAMPLE, rows[1:]):
+            assert got[:7] == original
+        col = {h: i for i, h in enumerate(header)}
+        assert rows[1][col["Check"]] == "Ready" and rows[1][col["ISP"]] == "Ooredoo"
+        assert rows[1][col["CustomerID (Znuny)"]] == "H11-14-11"
+        assert rows[1][col["Result"]] == "Not sent to Znuny"
+        assert rows[1][col["Ticket title"]].startswith("Ooredoo - Bulk Disconnect - H11-14-11")
+        assert rows[3][col["Check"]] == "Blocked" and "Not deleted in SMx" in rows[3][col["Check details"]]
+        assert rows[1][col["Ticket #"]] is None
+
+    def test_after_execute_has_the_tickets(self, isolated_db_path):
+        lookup = FakeLookup()
+        jobs, check = _checked_with_source(lookup)
+        run = jobs.start_execute(check["id"], [0], invalidate=True, wait=True)
+        # the execute job id works too
+        _, data = jobs.results_workbook(run["id"])
+        _, ws, rows = _sheet(data)
+        col = {h: i for i, h in enumerate(rows[0])}
+        assert rows[1][col["Result"]] == "Created & closed"
+        assert rows[1][col["Ticket #"]] == "2026120528000001"
+        url = "https://znuny/otrs/index.pl?Action=AgentTicketZoom;TicketID=9001"
+        assert rows[1][col["Ticket URL"]] == url
+        assert ws.cell(row=2, column=col["Ticket #"] + 1).hyperlink.target == url
+        assert rows[1][col["Customer user set invalid-temporarily"]] == "Yes"
+        assert rows[1][col["Ticket title"]] == lookup.created[0][0]["Title"]
+        assert rows[2][col["Result"]] == "Not selected" and rows[2][col["Ticket #"]] is None
+        assert rows[3][col["Result"]] == "Not selected"
+
+    def test_failures_are_written(self, isolated_db_path):
+        lookup = FakeLookup(close_error=RuntimeError("boom"))
+        jobs, check = _checked_with_source(lookup)
+        jobs.start_execute(check["id"], [0], invalidate=False, wait=True)
+        _, rows = _sheet(jobs.results_workbook(check["id"])[1])[1:]
+        col = {h: i for i, h in enumerate(rows[0])}
+        assert rows[1][col["Result"]] == "Created, NOT closed"
+        assert "NOT closed: boom" in rows[1][col["Result details"]]
+        assert rows[1][col["Customer user set invalid-temporarily"]] == "No"
+
+    def test_other_sheets_blank_rows_and_reupload(self):
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Status"
+        ws.append(HEADER)
+        ws.append(SAMPLE[0])
+        ws.append([None] * 7)                # blank row: row numbers must still line up
+        ws.append(SAMPLE[1])
+        wb.create_sheet("Notes")["A1"] = "keep me"
+        buf = io.BytesIO()
+        wb.save(buf)
+        data = buf.getvalue()
+        parsed = bd.parse_report(data)
+        assert [r[bd.ROW_KEY] for r in parsed] == [2, 4]
+        jobs = jobs_with(FakeLookup())
+        check = jobs.start_check(parsed, "r.xlsx", wait=True, source=data)
+        out = jobs.results_workbook(check["id"])[1]
+        wb2, ws2, rows = _sheet(out)
+        col = {h: i for i, h in enumerate(rows[0])}
+        assert rows[1][col["Customer user"]] == "40098164" and rows[3][col["Customer user"]] == "130406"
+        assert rows[2][col["Customer user"]] is None
+        assert wb2["Notes"]["A1"].value == "keep me"
+        # a results file uploaded again: same columns overwritten, not added twice
+        again = bd.parse_report(out)
+        check2 = jobs.start_check(again, "r-tickets.xlsx", wait=True, source=out)
+        rows2 = _sheet(jobs.results_workbook(check2["id"])[1])[2]
+        assert len(rows2[0]) == len(rows[0])
+
+    def test_formula_like_text_stays_text(self):
+        row = {"customer_user": '=HYPERLINK("http://x")', "blockers": ["=1+1"], "notes": [], bd.ROW_KEY: 2}
+        _, ws, got = _sheet(bd.build_results_workbook(xlsx([SAMPLE[0]]), [row]))
+        col = {h: i for i, h in enumerate(got[0])}
+        for name in ("Customer user", "Check details"):
+            cell = ws.cell(row=2, column=col[name] + 1)
+            assert cell.value.startswith("=") and cell.data_type == "s"
+
+    def test_unavailable(self):
+        jobs = jobs_with(FakeLookup())
+        with pytest.raises(bd.BulkDisconnectError, match="expired"):
+            jobs.results_workbook("nope")
+        check = jobs.start_check(bd.parse_report(xlsx(SAMPLE)), "r.xlsx", wait=True)   # no source kept
+        with pytest.raises(bd.BulkDisconnectError, match="no longer available"):
+            jobs.results_workbook(check["id"])
+
+    def test_filename_is_safe(self):
+        assert bd.results_filename('we"ird name.XLSX') == "we_ird_name-tickets.xlsx"
+        assert bd.results_filename("") == "bulk-delete-tickets.xlsx"
+
+
+class TestReportEndpoint:
+    def test_download(self, client, isolated_db_path, monkeypatch):
+        import time
+        jobs = jobs_with(FakeLookup())
+        monkeypatch.setattr(bd, "_jobs", jobs)
+        hdr = {"X-Admin-Password": "admin123"}
+        res = client.post("/api/admin/bulk-disconnect/check", headers=hdr,
+                          files={"file": ("bulk-delete-x.xlsx", xlsx(SAMPLE), "application/octet-stream")})
+        check_id = res.json()["job_id"]
+        for _ in range(50):
+            if jobs.get(check_id)["status"] != "running":
+                break
+            time.sleep(0.05)
+        assert client.get(f"/api/admin/bulk-disconnect/jobs/{check_id}/report.xlsx").status_code == 403
+        dl = client.get(f"/api/admin/bulk-disconnect/jobs/{check_id}/report.xlsx", headers=hdr)
+        assert dl.status_code == 200
+        assert 'filename="bulk-delete-x-tickets.xlsx"' in dl.headers["content-disposition"]
+        assert _sheet(dl.content)[2][0][7] == "Customer user"
+        assert client.get("/api/admin/bulk-disconnect/jobs/none/report.xlsx", headers=hdr).status_code == 404

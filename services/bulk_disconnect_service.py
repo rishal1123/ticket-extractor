@@ -45,6 +45,7 @@ MAX_ROWS = 500
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 RECENT_DAYS = 30
 JOB_TTL_SECONDS = 6 * 60 * 60
+ROW_KEY = "_row"   # the row's spreadsheet row number in the uploaded workbook
 
 DISCONNECT_TYPE = "Disconnect"
 CLOSED_STATE = "Closed Successful"
@@ -96,18 +97,20 @@ def parse_report(data: bytes) -> list[dict]:
         ws = wb["Status"] if "Status" in wb.sheetnames else wb.worksheets[0]
         it = ws.iter_rows(values_only=True)
         header = [_cell(h) for h in next(it, ())]
+        first_row = (ws.min_row or 1) + 1      # spreadsheet row of the first data row
         cols = {h.lower(): i for i, h in enumerate(header) if h}
         missing = [h for h in ("ONTID", "PortDescription", "Status", "Services") if h.lower() not in cols]
         if missing:
             raise BulkDisconnectError(
                 "This isn't an SMx bulk-delete report: missing column(s) " + ", ".join(missing) + ".")
         rows = []
-        for values in it:
+        for excel_row, values in enumerate(it, start=first_row):
             values = list(values or ())
             row = {h: _cell(values[cols[h.lower()]]) if h.lower() in cols and cols[h.lower()] < len(values)
                    else "" for h in HEADERS}
             if not any(row.values()):
                 continue
+            row[ROW_KEY] = excel_row
             rows.append(row)
             if len(rows) > MAX_ROWS:
                 raise BulkDisconnectError(f"More than {MAX_ROWS} rows; split the report.")
@@ -437,6 +440,105 @@ class ZnunyLookup:
 
 
 # --------------------------------------------------------------------------- #
+# Results workbook: the uploaded report, with the check and ticket columns added
+# --------------------------------------------------------------------------- #
+RESULT_HEADERS = ("Customer user", "ISP", "Customer name (Znuny)", "CustomerID (Znuny)", "Check",
+                  "Check details", "Result", "Ticket #", "Ticket URL", "Ticket title",
+                  "Customer user set invalid-temporarily", "Result details")
+RESULT_LABELS = {
+    "closed": "Created & closed",
+    "not_closed": "Created, NOT closed",
+    "skipped": "Skipped",
+    "failed": "Failed",
+    "pending": "Pending",
+}
+
+
+def results_filename(report_name: str) -> str:
+    stem = re.sub(r"\.xlsx?$", "", report_name or "bulk-delete", flags=re.I)
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._") or "bulk-delete"
+    return f"{stem}-tickets.xlsx"
+
+
+def build_results_workbook(source: bytes, check_rows: list, execute: Optional[dict] = None) -> bytes:
+    """The uploaded workbook, everything in it kept, with RESULT_HEADERS added
+    to its report sheet: what the check found for each row and, once tickets
+    were sent, each row's ticket. A column already headed with one of those
+    names (a results file uploaded again) is overwritten, not duplicated."""
+    import openpyxl
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+    from openpyxl.styles import Font
+    from openpyxl.utils import get_column_letter
+
+    wb = openpyxl.load_workbook(io.BytesIO(source))
+    ws = wb["Status"] if "Status" in wb.sheetnames else wb.worksheets[0]
+    header_row = ws.min_row or 1
+    existing = {}
+    for cell in ws[header_row]:
+        name = _cell(cell.value)
+        if name:
+            existing[name.lower()] = cell.column
+    next_col = ws.max_column + 1
+    cols = {}
+    for name in RESULT_HEADERS:
+        col = existing.get(name.lower())
+        if col is None:
+            col, next_col = next_col, next_col + 1
+            ws.column_dimensions[get_column_letter(col)].width = 45 if "details" in name.lower() or \
+                name in ("Ticket URL", "Ticket title") else 20
+        cols[name] = col
+        head = ws.cell(row=header_row, column=col, value=name)
+        head.font = Font(bold=True)
+
+    def put(row, name, value, link=None):
+        cell = ws.cell(row=row, column=cols[name])
+        value = ILLEGAL_CHARACTERS_RE.sub("", value) if isinstance(value, str) else value
+        cell.value = value if value not in ("", None) else None
+        if isinstance(cell.value, str) and cell.value.startswith("="):
+            cell.data_type = "s"          # text from the file or Znuny, never a formula
+        if link:
+            cell.hyperlink = link
+            cell.font = Font(color="0563C1", underline="single")
+
+    sent = {}
+    if execute:
+        sent = {r["index"]: r for r in execute.get("rows", [])}
+    for i, r in enumerate(check_rows):
+        row = r.get(ROW_KEY)
+        if not row:
+            continue
+        c = r.get("customer") or {}
+        put(row, "Customer user", r.get("customer_user"))
+        put(row, "ISP", ISPS[r["isp"]][0] if r.get("isp") in ISPS else "")
+        put(row, "Customer name (Znuny)", c.get("last_name"))
+        put(row, "CustomerID (Znuny)", c.get("customer_id"))
+        put(row, "Check", "Blocked" if r.get("blockers") else "Ready")
+        put(row, "Check details", "\n".join(list(r.get("blockers") or []) + list(r.get("notes") or [])))
+        out = sent.get(i)
+        if not execute:
+            result = "Not sent to Znuny"
+        elif out is None:
+            result = "Not selected"
+        else:
+            result = RESULT_LABELS.get(out.get("status"), out.get("status") or "")
+        put(row, "Result", result)
+        out = out or {}
+        url = out.get("url") or ""
+        number = out.get("ticket_number") or ""
+        put(row, "Ticket #", number, link=url or None)
+        put(row, "Ticket URL", url, link=url or None)
+        put(row, "Ticket title", out.get("title") or ("" if execute else r.get("title")))
+        put(row, "Customer user set invalid-temporarily",
+            ("Yes" if out.get("invalidated") else "No") if number else "")
+        put(row, "Result details", (out.get("message") or "").strip())
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    wb.close()
+    return buf.getvalue()
+
+
+# --------------------------------------------------------------------------- #
 # Jobs (check / execute run in the background; the page polls)
 # --------------------------------------------------------------------------- #
 class BulkDisconnectJobs:
@@ -444,6 +546,7 @@ class BulkDisconnectJobs:
         self._lookup_factory = lookup_factory or ZnunyLookup
         self._db_factory = db_factory
         self._jobs: dict = {}
+        self._sources: dict = {}      # check id -> the uploaded workbook's bytes (not in the job JSON)
         self._lock = threading.Lock()
         self._execute_lock = threading.Lock()
 
@@ -458,6 +561,7 @@ class BulkDisconnectJobs:
             now = time.time()
             for jid in [j for j, job in self._jobs.items() if now - job["started"] > JOB_TTL_SECONDS]:
                 del self._jobs[jid]
+                self._sources.pop(jid, None)
             job = {"id": uuid.uuid4().hex[:12], "kind": kind, "status": "running", "started": now,
                    "done": 0, "total": 0, "error": None, "rows": [], **extra}
             self._jobs[job["id"]] = job
@@ -481,10 +585,13 @@ class BulkDisconnectJobs:
         return job
 
     # -- step 1: read-only check -------------------------------------------
-    def start_check(self, rows: list, report_name: str, user: str = "admin", wait: bool = False) -> dict:
+    def start_check(self, rows: list, report_name: str, user: str = "admin", wait: bool = False,
+                    source: Optional[bytes] = None) -> dict:
         job = self._new("check", report_name=report_name, user=user, executed=False,
-                        can_invalidate=None)
+                        can_invalidate=None, execute_id=None, has_source=bool(source))
         job["total"] = len(rows)
+        if source:
+            self._sources[job["id"]] = source
         return self._run(job, self._check, rows, wait=wait)
 
     def _check(self, job, rows):
@@ -528,6 +635,7 @@ class BulkDisconnectJobs:
         job = self._new("execute", check_id=check_id, report_name=check["report_name"], user=user,
                         invalidate=bool(invalidate))
         job["total"] = len(indexes)
+        check["execute_id"] = job["id"]
         job["rows"] = [{"index": i, "customer_user": rows[i]["customer_user"], "ONTID": rows[i]["ONTID"],
                         "isp": rows[i]["isp"], "status": "pending", "message": ""} for i in indexes]
 
@@ -561,6 +669,7 @@ class BulkDisconnectJobs:
             return
         tid = str(created["TicketID"])
         out["ticket_number"] = str(created.get("TicketNumber") or "")
+        out["title"] = ticket["Title"]
         out["url"] = lookup.zoom_url(tid)
 
         invalidated = False
@@ -583,6 +692,21 @@ class BulkDisconnectJobs:
         self._log(db, "INFO", f"Bulk disconnect by {user}: created and closed #{out['ticket_number']} for "
                               f"{login} ({original['ONTID']})" + (", customer user set invalid-temporarily"
                                                                    if invalidated else ""), out["url"])
+
+    # -- the uploaded report with the results added --------------------------
+    def results_workbook(self, job_id: str) -> tuple[str, bytes]:
+        """(filename, xlsx bytes) for a check job, or the execute job run from
+        one: the uploaded workbook with each row's check and ticket added."""
+        job = self.get(job_id)
+        if job and job["kind"] == "execute":
+            job = self.get(job["check_id"])
+        if not job or job["kind"] != "check" or job["status"] != "done":
+            raise BulkDisconnectError("That check has expired or isn't finished. Upload the report again.")
+        source = self._sources.get(job["id"])
+        if not source:
+            raise BulkDisconnectError("The uploaded file is no longer available. Upload the report again.")
+        execute = self.get(job["execute_id"]) if job.get("execute_id") else None
+        return results_filename(job["report_name"]), build_results_workbook(source, job["rows"], execute)
 
     @staticmethod
     def _log(db, level, message, details=None):
