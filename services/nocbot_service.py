@@ -16,13 +16,13 @@ from urllib.parse import quote
 import httpx
 
 from config import Config
-from database import Database, now_maldives
+from database import ONT_RETRY_AFTER_HOURS, Database, now_maldives
 from utils.logger import get_logger
 
 logger = get_logger("nocbot_service")
 
 REQUEST_TIMEOUT = 10.0
-RETRY_AFTER_HOURS = 1
+RETRY_AFTER_HOURS = ONT_RETRY_AFTER_HOURS
 BATCH_SIZE = 20
 
 

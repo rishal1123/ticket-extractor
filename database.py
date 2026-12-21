@@ -15,6 +15,11 @@ logger = get_logger("database")
 # Maldives timezone (UTC+5)
 MVT = timezone(timedelta(hours=5))
 
+# A ticket NocBot didn't find an ONT for is checked again after this long. The
+# ONT job (services/nocbot_service.py) and the dashboard's "pending" count both
+# use it, so the card's backlog is exactly what the job would check now.
+ONT_RETRY_AFTER_HOURS = 1
+
 # Tickets left open longer than this are treated as stale-cleanup outliers and
 # excluded from "Avg Close" so one ancient ticket closed today can't skew the
 # average to weeks/months (30 days).
@@ -1615,13 +1620,18 @@ class Database:
             cursor.execute("SELECT MAX(ont_checked_at) as last_checked FROM tickets")
             ont_last_checked_at = cursor.fetchone()["last_checked"]
 
-            # Backlog still awaiting a check (or a retry) - lets the dashboard tell
-            # "nothing to do" apart from "job stopped running" when judging staleness.
+            # Backlog the ONT job would check right now: never checked, or not
+            # found and due a retry (same rule as get_tickets_needing_ont_check).
+            # Lets the dashboard tell "nothing to do" apart from "job stopped
+            # running"; counting not-yet-due retries made the card say "Stale"
+            # for the hour after every check that found nothing.
+            ont_cutoff = now_maldives() - timedelta(hours=ONT_RETRY_AFTER_HOURS)
             cursor.execute("""
                 SELECT COUNT(*) as count FROM tickets
                 WHERE completed_at IS NULL AND address IS NOT NULL AND address != ''
                   AND (ont_exists IS NULL OR ont_exists = 0)
-            """)
+                  AND (ont_checked_at IS NULL OR ont_checked_at <= ?)
+            """, (ont_cutoff,))
             ont_pending_count = cursor.fetchone()["count"]
 
             return {
