@@ -970,8 +970,8 @@ async function loadZnunySyncStatus() {
             } else {
                 cardEl.style.backgroundColor = 'var(--alert-card-red)';
                 syncInfoEl.innerHTML = `
-                    <span class="extraction-status failed">Pending</span>
-                    <span class="d-block" style="opacity: 0.8;">${lastSyncTime}</span>
+                    <span class="extraction-status failed" title="Active portal tickets not created in Znuny yet">${notInZnuny} pending</span>
+                    <span class="d-block" style="opacity: 0.8;" title="Last Znuny sync">${lastSyncTime}</span>
                 `;
             }
         }
