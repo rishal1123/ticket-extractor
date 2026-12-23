@@ -84,7 +84,7 @@ class SecurityMiddleware(BaseHTTPMiddleware):
     """
 
     # Paths exempt from rate limiting
-    EXEMPT_PATHS = {'/api/health', '/static', '/favicon.ico'}
+    EXEMPT_PATHS = {'/api/health', '/static', '/favicon.ico', '/apple-touch-icon'}
 
     async def dispatch(self, request: Request, call_next):
         # Get client identifier

@@ -197,3 +197,17 @@ class TestKioskPage:
         response = client.get("/")
         assert response.status_code == 200
         assert 'href="/kiosk"' in response.text
+
+
+def test_apple_touch_icon_served_at_root(client):
+    for path in ("/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"):
+        r = client.get(path)
+        assert r.status_code == 200
+        assert r.headers["content-type"] == "image/png"
+        assert r.content[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_pages_link_png_apple_touch_icon(client):
+    html = client.get("/").text
+    assert 'rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png' in html
+    assert 'name="apple-mobile-web-app-title"' in html

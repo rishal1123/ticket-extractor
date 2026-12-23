@@ -5,7 +5,7 @@ Pages Controller - Handles HTML page routes.
 from typing import Optional
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse
 from fastapi.templating import Jinja2Templates
 import os
 
@@ -26,6 +26,18 @@ templates.env.globals["app_version"] = APP_VERSION
 def _get_portal_urls():
     """Get portal URLs from config."""
     return Config.get_portal_urls()
+
+
+_APPLE_TOUCH_ICON = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                 "static", "apple-touch-icon.png")
+
+
+# iOS asks for these at the site root on its own (e.g. a page saved before it
+# loaded the <link rel="apple-touch-icon">), so serve the same PNG there.
+@router.get("/apple-touch-icon.png", include_in_schema=False)
+@router.get("/apple-touch-icon-precomposed.png", include_in_schema=False)
+async def apple_touch_icon():
+    return FileResponse(_APPLE_TOUCH_ICON, media_type="image/png")
 
 
 @router.get("/", response_class=HTMLResponse)
