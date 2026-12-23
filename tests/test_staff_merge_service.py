@@ -175,3 +175,15 @@ class TestAliasEndpoints:
         removed = client.post("/api/admin/staff-aliases/remove", json={"alias": "Old"}).json()
         assert removed["success"] is True
         assert client.get("/api/admin/staff-aliases").json()["aliases"] == {}
+
+
+def test_staff_list_and_aliases_are_alphabetical(temp_db):
+    for i, name in enumerate(["zara", "Ahmed", "maah", "Busy Person", "Busy Person"]):
+        temp_db.upsert_znuny_only_ticket({"znuny_ticket_id": f"Z{i}", "title": "t", "created_by": name})
+    svc = StaffMergeService(temp_db)
+    svc.merge("Zed", "Kept")
+    svc.merge("alpha", "Kept")
+
+    names = [s["name"] for s in temp_db.get_all_staff_names_with_counts()]
+    assert names == ["Ahmed", "Busy Person", "maah", "zara"]
+    assert [a["alias"] for a in temp_db.get_staff_aliases()] == ["alpha", "Zed"]

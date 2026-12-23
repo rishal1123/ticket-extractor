@@ -4183,8 +4183,8 @@ class Database:
                 data["total"] = data["isp_tickets"] + data["znuny_tickets"] + data["articles"] + data["site_visits"]
                 result.append(data)
 
-            # Sort by total descending
-            result.sort(key=lambda x: x["total"], reverse=True)
+            # Alphabetical, so a name and its spellings are easy to find
+            result.sort(key=lambda x: (x["name"].casefold(), x["name"]))
             return result
 
     # ==================== Staff name aliases ====================
@@ -4235,7 +4235,7 @@ class Database:
         with self._get_connection() as conn:
             rows = conn.execute("""
                 SELECT alias, canonical, created_at, records_merged FROM staff_aliases
-                ORDER BY canonical COLLATE NOCASE, created_at
+                ORDER BY canonical COLLATE NOCASE, alias COLLATE NOCASE
             """).fetchall()
         return [dict(r) for r in rows]
 
