@@ -58,6 +58,8 @@ def isolated_db_path(monkeypatch):
     # $DATABASE_PATH, not Config.DATABASE_PATH -- without this, settings reads
     # in tests still hit the real local tickets.db.
     monkeypatch.setenv("DATABASE_PATH", db_path)
+    # A reused temp path must not see another test's cached staff aliases.
+    Database._staff_alias_cache.clear()
     Database(db_path)  # create schema up front
 
     yield db_path

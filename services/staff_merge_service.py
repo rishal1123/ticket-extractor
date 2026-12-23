@@ -41,6 +41,13 @@ class StaffMergeService:
         if source_name == target_name:
             return {"success": False, "message": "Source and target cannot be the same"}
 
+        # A target that was itself merged away means its kept name -- unless
+        # it was merged into the source: then this swaps which name is kept
+        # (merge_staff_names drops the target's alias, so there's no cycle).
+        resolved = self.db.resolve_staff_name(target_name)
+        if resolved != source_name:
+            target_name = resolved
+
         result = self.db.merge_staff_names(source_name, target_name)
         logger.info(f"Staff merge completed: '{source_name}' -> '{target_name}', {result['total_updated']} records updated")
 
@@ -48,4 +55,27 @@ class StaffMergeService:
             "success": True,
             "message": f"Merged '{source_name}' into '{target_name}'",
             "result": result,
+        }
+
+    def list_aliases(self) -> dict:
+        """Merged names grouped by kept name, plus the merge history."""
+        grouped = {}
+        for a in self.db.get_staff_aliases():
+            grouped.setdefault(a["canonical"], []).append(a)
+        return {
+            "success": True,
+            "aliases": grouped,
+            "history": self.db.get_staff_merge_history(),
+        }
+
+    def remove_alias(self, alias: str) -> dict:
+        """Stop auto-merging `alias` into its kept name."""
+        alias = (alias or "").strip()
+        if not alias:
+            return {"success": False, "message": "Alias is required"}
+        if not self.db.remove_staff_alias(alias):
+            return {"success": False, "message": f"'{alias}' is not a merged name"}
+        return {
+            "success": True,
+            "message": f"'{alias}' will no longer be merged. Records already merged keep their merged name.",
         }

@@ -463,7 +463,7 @@
                                 <th class="text-center" style="width: 70px;">Znuny</th>
                                 <th class="text-center" style="width: 70px;">Articles</th>
                                 <th class="text-center" style="width: 70px;">Visits</th>
-                                <th style="width: 50px;"></th>
+                                <th style="width: 80px;"></th>
                             </tr>
                         </thead>
                         <tbody id="staffListTable">
@@ -480,7 +480,10 @@
                 <h6 class="mb-3"><i class="bi bi-arrows-collapse me-2"></i>Merge Staff Names</h6>
                 <p class="text-muted small mb-3">
                     Merge two staff names when they refer to the same person.
-                    All records will be updated to use the target name.
+                    All records will be updated to use the target name, and the merged
+                    name is remembered: new tickets, articles and site visits that arrive
+                    under it are stored under the target name automatically.
+                    Use <i class="bi bi-pencil"></i> on a staff row to see or edit the names merged into them.
                 </p>
                 <div class="alert alert-info small mb-3">
                     <i class="bi bi-info-circle me-1"></i>
@@ -525,23 +528,68 @@
                 </div>
             </div>
 
-            <!-- Recent Merges Log -->
+            <!-- Merge History (stored on the server) -->
             <div class="table-container mt-3">
-                <h6 class="mb-2"><i class="bi bi-clock-history me-2"></i>Recent Merges</h6>
-                <div class="table-responsive" style="max-height: 200px; overflow-y: auto;">
+                <h6 class="mb-2"><i class="bi bi-clock-history me-2"></i>Merge History</h6>
+                <div class="table-responsive" style="max-height: 240px; overflow-y: auto;">
                     <table class="table table-sm mb-0">
-                        <thead class="table-light sticky-top">
+                        <thead class="sticky-top">
                             <tr>
                                 <th>Time</th>
+                                <th>Action</th>
                                 <th>From</th>
                                 <th>To</th>
                                 <th class="text-center">Records</th>
                             </tr>
                         </thead>
                         <tbody id="mergeLogs">
-                            <tr><td colspan="4" class="text-center text-muted py-2">No merges yet</td></tr>
+                            <tr><td colspan="5" class="text-center text-muted py-2">No merges yet</td></tr>
                         </tbody>
                     </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Edit a staff member's merged names -->
+    <div class="modal fade" id="staffAliasModal" tabindex="-1" aria-labelledby="staffAliasModalTitle" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header py-2">
+                    <h6 class="modal-title" id="staffAliasModalTitle"><i class="bi bi-person-lines-fill me-2"></i>Merged names</h6>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body small">
+                    <p class="text-muted mb-2">
+                        Records under these names are stored as <strong id="staffAliasCanonical"></strong>,
+                        including new ones from later syncs.
+                    </p>
+                    <table class="table table-sm mb-3">
+                        <thead>
+                            <tr><th>Name</th><th>Merged</th><th class="text-center">Records</th><th></th></tr>
+                        </thead>
+                        <tbody id="staffAliasRows"></tbody>
+                    </table>
+
+                    <label class="form-label mb-1" for="staffAliasAddInput"><strong>Add a name</strong></label>
+                    <div class="input-group input-group-sm mb-1">
+                        <input type="text" class="form-control" id="staffAliasAddInput" list="staffAliasNameList"
+                               placeholder="Another spelling of this person">
+                        <button class="btn btn-outline-primary" onclick="addStaffAlias()">
+                            <i class="bi bi-plus-lg me-1"></i>Merge in
+                        </button>
+                    </div>
+                    <datalist id="staffAliasNameList"></datalist>
+                    <div class="form-text mb-3">Its existing records are renamed now; it can be a name that hasn't appeared yet.</div>
+
+                    <label class="form-label mb-1" for="staffRenameInput"><strong>Rename this staff member</strong></label>
+                    <div class="input-group input-group-sm mb-1">
+                        <input type="text" class="form-control" id="staffRenameInput" placeholder="New name to show">
+                        <button class="btn btn-outline-warning" onclick="renameStaff()">
+                            <i class="bi bi-pencil me-1"></i>Rename
+                        </button>
+                    </div>
+                    <div class="form-text">The current name and its merged names are all kept under the new name.</div>
                 </div>
             </div>
         </div>
@@ -1743,7 +1791,12 @@ document.getElementById('api-tab').addEventListener('shown.bs.tab', function() {
 });
 
 // Staff Management Functions
+let staffListCache = [];
+let staffAliasCache = {};     // {kept name: [{alias, created_at, records_merged}]}
+let staffAliasEditing = null; // staff name open in the edit dialog
+
 async function loadStaffList() {
+    loadStaffAliases();
     try {
         const response = await fetch('/api/admin/staff-list');
         const data = await response.json();
@@ -1757,17 +1810,25 @@ async function loadStaffList() {
             return;
         }
 
+        staffListCache = data.staff;
+
         // Populate table
         tbody.innerHTML = data.staff.map(s => `
             <tr>
-                <td><strong class="small">${escapeHtml(s.name)}</strong></td>
+                <td>
+                    <strong class="small">${escapeHtml(s.name)}</strong>
+                    ${(s.aliases || []).length ? `<div class="text-muted" style="font-size: 0.75rem;">also: ${s.aliases.map(escapeHtml).join(', ')}</div>` : ''}
+                </td>
                 <td class="text-center"><span class="badge bg-success">${s.isp_tickets || 0}</span></td>
                 <td class="text-center"><span class="badge" style="background-color: #8a2be2;">${s.znuny_tickets || 0}</span></td>
                 <td class="text-center"><span class="badge bg-info">${s.articles || 0}</span></td>
                 <td class="text-center"><span class="badge bg-warning text-dark">${s.site_visits || 0}</span></td>
-                <td class="text-center">
-                    <button class="btn btn-outline-secondary btn-sm py-0 px-1" data-staff="${escapeHtml(s.name)}" onclick="selectForMerge(this.dataset.staff)" title="Select for merge">
+                <td class="text-center text-nowrap">
+                    <button class="btn btn-outline-secondary btn-sm py-0 px-1" data-staff="${escapeHtml(s.name)}" onclick="selectForMerge(this.dataset.staff)" title="Select for merge" aria-label="Select ${escapeHtml(s.name)} for merge">
                         <i class="bi bi-check2"></i>
+                    </button>
+                    <button class="btn btn-outline-primary btn-sm py-0 px-1" data-staff="${escapeHtml(s.name)}" onclick="openStaffAliases(this.dataset.staff)" title="Edit merged names" aria-label="Edit merged names for ${escapeHtml(s.name)}">
+                        <i class="bi bi-pencil"></i>
                     </button>
                 </td>
             </tr>
@@ -1856,7 +1917,7 @@ async function executeMerge() {
         return;
     }
 
-    if (!confirm(`Are you sure you want to merge "${source}" into "${target}"?\n\nThis action cannot be undone!`)) {
+    if (!confirm(`Are you sure you want to merge "${source}" into "${target}"?\n\nRecords are renamed now, and new records under "${source}" will be stored as "${target}". The renaming cannot be undone.`)) {
         return;
     }
 
@@ -1876,10 +1937,7 @@ async function executeMerge() {
             const totalUpdated = data.result?.total_updated || 0;
             alert(`Successfully merged "${source}" into "${target}"!\n\nUpdated ${totalUpdated} records.`);
 
-            // Add to merge logs
-            addMergeLog(source, target, totalUpdated);
-
-            // Reload staff list
+            // Reload staff list (also reloads the merge history)
             loadStaffList();
         } else {
             alert('Merge failed: ' + (data.message || 'Unknown error'));
@@ -1893,27 +1951,142 @@ async function executeMerge() {
     }
 }
 
-function addMergeLog(source, target, count) {
-    const tbody = document.getElementById('mergeLogs');
-    const now = new Date().toLocaleString('en-US', {
-        month: 'short', day: 'numeric',
-        hour: '2-digit', minute: '2-digit', hour12: true
-    });
-
-    // If first row is placeholder, clear it
-    if (tbody.querySelector('.text-muted')) {
-        tbody.innerHTML = '';
+async function loadStaffAliases() {
+    try {
+        const response = await fetch('/api/admin/staff-aliases');
+        const data = await response.json();
+        if (!data.success) return;
+        staffAliasCache = data.aliases || {};
+        renderMergeHistory(data.history || []);
+        if (staffAliasEditing) renderStaffAliasRows();
+    } catch (error) {
+        console.error('Error loading staff aliases:', error);
     }
+}
 
-    // Add new row at top
-    const row = document.createElement('tr');
-    row.innerHTML = `
-        <td class="small">${now}</td>
-        <td class="small">${escapeHtml(source)}</td>
-        <td class="small">${escapeHtml(target)}</td>
-        <td class="text-center"><span class="badge bg-secondary">${count}</span></td>
-    `;
-    tbody.insertBefore(row, tbody.firstChild);
+function renderMergeHistory(history) {
+    const tbody = document.getElementById('mergeLogs');
+    if (!history.length) {
+        tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted py-2">No merges yet</td></tr>';
+        return;
+    }
+    tbody.innerHTML = history.map(h => `
+        <tr>
+            <td class="small text-nowrap">${h.created_at ? escapeHtml(formatMaldivesDateTime(h.created_at)) : ''}</td>
+            <td class="small">${h.action === 'unlink'
+                ? '<span class="badge bg-secondary">Unlinked</span>'
+                : '<span class="badge bg-primary">Merged</span>'}</td>
+            <td class="small">${escapeHtml(h.source)}</td>
+            <td class="small">${escapeHtml(h.target || '')}</td>
+            <td class="text-center small">${h.action === 'unlink' ? '' : (h.records_updated || 0)}</td>
+        </tr>
+    `).join('');
+}
+
+function openStaffAliases(name) {
+    staffAliasEditing = name;
+    document.getElementById('staffAliasModalTitle').innerHTML =
+        `<i class="bi bi-person-lines-fill me-2"></i>Merged names: ${escapeHtml(name)}`;
+    document.getElementById('staffAliasCanonical').textContent = name;
+    document.getElementById('staffAliasAddInput').value = '';
+    document.getElementById('staffRenameInput').value = name;
+    document.getElementById('staffAliasNameList').innerHTML = staffListCache
+        .filter(s => s.name !== name)
+        .map(s => `<option value="${escapeHtml(s.name)}"></option>`).join('');
+    renderStaffAliasRows();
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('staffAliasModal')).show();
+}
+
+function renderStaffAliasRows() {
+    const rows = staffAliasCache[staffAliasEditing] || [];
+    const tbody = document.getElementById('staffAliasRows');
+    if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="4" class="text-muted text-center py-2">No names merged into this staff member yet</td></tr>';
+        return;
+    }
+    tbody.innerHTML = rows.map(a => `
+        <tr>
+            <td><strong>${escapeHtml(a.alias)}</strong></td>
+            <td class="text-nowrap">${a.created_at ? escapeHtml(formatMaldivesDateTime(a.created_at)) : ''}</td>
+            <td class="text-center">${a.records_merged || 0}</td>
+            <td class="text-end">
+                <button class="btn btn-outline-danger btn-sm py-0 px-1" data-alias="${escapeHtml(a.alias)}"
+                        onclick="unlinkStaffAlias(this.dataset.alias)" title="Stop merging this name"
+                        aria-label="Stop merging ${escapeHtml(a.alias)}">
+                    <i class="bi bi-x-lg"></i> Unlink
+                </button>
+            </td>
+        </tr>
+    `).join('');
+}
+
+async function postStaffMerge(source, target) {
+    const response = await fetch('/api/admin/staff-merge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source, target })
+    });
+    return response.json();
+}
+
+async function addStaffAlias() {
+    const target = staffAliasEditing;
+    const source = document.getElementById('staffAliasAddInput').value.trim();
+    if (!source || !target) return;
+    if (source === target) { alert('That is already this staff member\'s name'); return; }
+
+    let count = 0;
+    try {
+        const r = await fetch(`/api/admin/staff-merge-preview?source=${encodeURIComponent(source)}&target=${encodeURIComponent(target)}`);
+        count = (await r.json()).preview?.total_affected || 0;
+    } catch (e) { /* the merge itself reports errors */ }
+
+    if (!confirm(`Merge "${source}" into "${target}"?\n\n${count} existing record(s) will be renamed, and new records under "${source}" will be stored as "${target}".`)) return;
+
+    try {
+        const data = await postStaffMerge(source, target);
+        if (!data.success) { alert('Merge failed: ' + (data.message || 'Unknown error')); return; }
+        document.getElementById('staffAliasAddInput').value = '';
+        await loadStaffList();
+    } catch (error) {
+        alert('Error: ' + error.message);
+    }
+}
+
+async function renameStaff() {
+    const source = staffAliasEditing;
+    const target = document.getElementById('staffRenameInput').value.trim();
+    if (!source || !target || target === source) return;
+
+    if (!confirm(`Rename "${source}" to "${target}"?\n\nAll their records and merged names move to "${target}", and "${source}" becomes one of the merged names.`)) return;
+
+    try {
+        const data = await postStaffMerge(source, target);
+        if (!data.success) { alert('Rename failed: ' + (data.message || 'Unknown error')); return; }
+        staffAliasEditing = data.result?.target || target;
+        document.getElementById('staffAliasCanonical').textContent = staffAliasEditing;
+        document.getElementById('staffAliasModalTitle').innerHTML =
+            `<i class="bi bi-person-lines-fill me-2"></i>Merged names: ${escapeHtml(staffAliasEditing)}`;
+        await loadStaffList();
+    } catch (error) {
+        alert('Error: ' + error.message);
+    }
+}
+
+async function unlinkStaffAlias(alias) {
+    if (!confirm(`Stop merging "${alias}" into "${staffAliasEditing}"?\n\nNew records under "${alias}" will keep that name. Records already merged stay under "${staffAliasEditing}".`)) return;
+    try {
+        const response = await fetch('/api/admin/staff-aliases/remove', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ alias })
+        });
+        const data = await response.json();
+        if (!data.success) { alert(data.message || 'Unlink failed'); return; }
+        await loadStaffList();
+    } catch (error) {
+        alert('Error: ' + error.message);
+    }
 }
 
 async function uploadEnvFile(input) {

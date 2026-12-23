@@ -53,6 +53,11 @@ def now_maldives() -> datetime:
 
 
 class Database:
+    # {db_path: {alias: canonical}}. Names are written on every sync, so the
+    # alias table is cached rather than read per row; every change to
+    # staff_aliases drops the entry for its database.
+    _staff_alias_cache: dict = {}
+
     def __init__(self, db_path: str = None):
         self.db_path = db_path or Config.DATABASE_PATH
         self._logging_lock = threading.Lock()  # Thread-safe guard against recursive logging
@@ -326,6 +331,31 @@ class Database:
                     cursor.execute(f"ALTER TABLE staff_performance_daily ADD COLUMN {_col} INTEGER DEFAULT 0")
                 except sqlite3.OperationalError:
                     pass  # Column already exists
+
+            # Staff name aliases: a merged-away name -> the name it was merged
+            # into. Applied whenever a staff name is written, so a sync that
+            # brings the old spelling back stores the kept name instead.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS staff_aliases (
+                    alias TEXT PRIMARY KEY,
+                    canonical TEXT NOT NULL,
+                    created_at DATETIME,
+                    records_merged INTEGER DEFAULT 0
+                )
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_staff_aliases_canonical ON staff_aliases(canonical)")
+
+            # Every merge / unlink, kept for the admin's "Merge History"
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS staff_merge_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    action TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    target TEXT,
+                    records_updated INTEGER DEFAULT 0,
+                    created_at DATETIME
+                )
+            """)
 
             # System logs table for application-wide logging
             cursor.execute("""
@@ -1075,6 +1105,7 @@ class Database:
                              znuny_created_by: str = None, znuny_address: str = None,
                              znuny_url: str = None):
         """Update Znuny-specific details for a ticket."""
+        znuny_created_by = self.resolve_staff_name(znuny_created_by)
         with self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -1094,6 +1125,7 @@ class Database:
                              created_at: datetime = None, created_at_str: str = None,
                              created_by: str = None, body: str = None):
         """Insert or update a Znuny article."""
+        created_by = self.resolve_staff_name(created_by)
         with self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
@@ -2507,7 +2539,7 @@ class Database:
         Dedup: if a visit already exists for the same ticket+date from a different
         article that has richer data (non-empty assigned_to), skip this insert.
         """
-        assigned_to = normalize_assigned_to(assigned_to)
+        assigned_to = self.resolve_visit_assignees(normalize_assigned_to(assigned_to))
         now = now_maldives()
         with self._get_connection() as conn:
             # Dedup check: skip if a better record already exists for same ticket+date
@@ -2910,7 +2942,7 @@ class Database:
 
             if "assigned_to" in data:
                 updates.append("assigned_to = ?")
-                params.append(normalize_assigned_to(data["assigned_to"]) or None)
+                params.append(self.resolve_visit_assignees(normalize_assigned_to(data["assigned_to"])) or None)
 
             if "status" in data:
                 updates.append("status = ?")
@@ -3509,6 +3541,9 @@ class Database:
 
     def upsert_znuny_only_ticket(self, data: dict) -> int:
         """Insert or update a Znuny ticket. Stores ALL Znuny tickets (ISP-linked and orphan)."""
+        data = dict(data)
+        for key in ("created_by", "last_article_by"):
+            data[key] = self.resolve_staff_name(data.get(key))
         now = now_maldives()
         with self._get_connection() as conn:
             cursor = conn.cursor()
@@ -4152,6 +4187,83 @@ class Database:
             result.sort(key=lambda x: x["total"], reverse=True)
             return result
 
+    # ==================== Staff name aliases ====================
+
+    def _staff_alias_map(self) -> dict:
+        """{alias: canonical} for every merged-away staff name (cached)."""
+        cached = Database._staff_alias_cache.get(self.db_path)
+        if cached is not None:
+            return cached
+        with self._get_connection() as conn:
+            rows = conn.execute("SELECT alias, canonical FROM staff_aliases").fetchall()
+        mapping = {r["alias"]: r["canonical"] for r in rows}
+        Database._staff_alias_cache[self.db_path] = mapping
+        return mapping
+
+    def _clear_staff_alias_cache(self):
+        Database._staff_alias_cache.pop(self.db_path, None)
+
+    def resolve_staff_name(self, name: Optional[str]) -> Optional[str]:
+        """The name a staff member is kept under: a name that was merged into
+        another returns that other name; anything else comes back unchanged."""
+        if not name:
+            return name
+        return self._staff_alias_map().get(name.strip(), name)
+
+    def resolve_visit_assignees(self, assigned_to: Optional[str]) -> Optional[str]:
+        """resolve_staff_name for an already-normalised site visit assigned_to
+        ("Maah, Ayan"). Aliases are compared in their normalised form, the same
+        way merge_staff_names rewrites visits."""
+        if not assigned_to:
+            return assigned_to
+        mapping = self._staff_alias_map()
+        if not mapping:
+            return assigned_to
+        visit_map = {normalize_assigned_to(a): normalize_assigned_to(c) or c for a, c in mapping.items()}
+        names = []
+        for part in assigned_to.split(","):
+            part = part.strip()
+            if part:
+                name = visit_map.get(part, part)
+                if name not in names:
+                    names.append(name)
+        return ", ".join(names)
+
+    def get_staff_aliases(self) -> list:
+        """Every alias: [{alias, canonical, created_at, records_merged}], grouped
+        by the kept name."""
+        with self._get_connection() as conn:
+            rows = conn.execute("""
+                SELECT alias, canonical, created_at, records_merged FROM staff_aliases
+                ORDER BY canonical COLLATE NOCASE, created_at
+            """).fetchall()
+        return [dict(r) for r in rows]
+
+    def remove_staff_alias(self, alias: str) -> bool:
+        """Stop auto-merging `alias`. Records already merged keep the kept name
+        (which of them came from the alias isn't recorded)."""
+        with self._get_connection() as conn:
+            row = conn.execute("SELECT canonical FROM staff_aliases WHERE alias = ?", (alias,)).fetchone()
+            if not row:
+                return False
+            conn.execute("DELETE FROM staff_aliases WHERE alias = ?", (alias,))
+            conn.execute("""
+                INSERT INTO staff_merge_history (action, source, target, records_updated, created_at)
+                VALUES ('unlink', ?, ?, 0, ?)
+            """, (alias, row["canonical"], now_maldives()))
+        self._clear_staff_alias_cache()
+        logger.info(f"Staff alias removed: '{alias}' (was merged into '{row['canonical']}')")
+        return True
+
+    def get_staff_merge_history(self, limit: int = 100) -> list:
+        """Merges and unlinks, newest first."""
+        with self._get_connection() as conn:
+            rows = conn.execute("""
+                SELECT id, action, source, target, records_updated, created_at
+                FROM staff_merge_history ORDER BY id DESC LIMIT ?
+            """, (limit,)).fetchall()
+        return [dict(r) for r in rows]
+
     def get_staff_merge_preview(self, source_name: str, target_name: str) -> dict:
         """
         Preview what will be affected by merging source_name into target_name.
@@ -4319,9 +4431,29 @@ class Database:
             # Calculate total
             result["total_updated"] = sum(result["updated"].values())
 
+            # 7. Remember the merge so later syncs store the kept name.
+            # The target is now a kept name, never an alias (no cycles), and
+            # names merged into the source move along to the target.
+            cursor.execute("DELETE FROM staff_aliases WHERE alias = ?", (target_name,))
+            cursor.execute("UPDATE staff_aliases SET canonical = ? WHERE canonical = ?",
+                           (target_name, source_name))
+            cursor.execute("""
+                INSERT INTO staff_aliases (alias, canonical, created_at, records_merged)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(alias) DO UPDATE SET
+                    canonical = excluded.canonical,
+                    created_at = excluded.created_at,
+                    records_merged = excluded.records_merged
+            """, (source_name, target_name, now, result["total_updated"]))
+            cursor.execute("""
+                INSERT INTO staff_merge_history (action, source, target, records_updated, created_at)
+                VALUES ('merge', ?, ?, ?, ?)
+            """, (source_name, target_name, result["total_updated"], now))
+
             logger.info(f"Merged staff '{source_name}' into '{target_name}': {result['total_updated']} records updated")
 
-            return result
+        self._clear_staff_alias_cache()
+        return result
 
     def get_staff_znuny_tickets(self, staff_name: str, date_from: str = None, date_to: str = None,
                                  limit: int = 50, offset: int = 0) -> dict:

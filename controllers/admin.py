@@ -478,6 +478,11 @@ async def get_all_settings(db: Database = Depends(get_db)):
 async def get_staff_list(db: Database = Depends(get_db)):
     """Get all unique staff names with counts from all tables."""
     staff = db.get_all_staff_names_with_counts()
+    aliases = {}
+    for a in db.get_staff_aliases():
+        aliases.setdefault(a["canonical"], []).append(a["alias"])
+    for s in staff:
+        s["aliases"] = aliases.get(s["name"], [])
     return JSONResponse(content={"success": True, "staff": staff})
 
 
@@ -500,6 +505,21 @@ async def merge_staff(request: Request, db: Database = Depends(get_db)):
     data = await request.json()
     result = StaffMergeService(db).merge(data.get("source", ""), data.get("target", ""))
     return JSONResponse(content=result)
+
+
+@router.get("/staff-aliases")
+@handle_errors("get staff aliases")
+async def get_staff_aliases(db: Database = Depends(get_db)):
+    """Merged staff names grouped by kept name, and the merge history."""
+    return JSONResponse(content=StaffMergeService(db).list_aliases())
+
+
+@router.post("/staff-aliases/remove")
+@handle_errors("remove staff alias")
+async def remove_staff_alias(request: Request, db: Database = Depends(get_db)):
+    """Stop auto-merging a name (records already merged are left as they are)."""
+    data = await request.json()
+    return JSONResponse(content=StaffMergeService(db).remove_alias(data.get("alias", "")))
 
 
 # ==================== Reports ====================

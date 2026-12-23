@@ -310,6 +310,8 @@ Key functions available to all pages:
 | `system_logs` | Application event logging (level, source, message) |
 | `app_settings` | Configuration key-value store (cfg_* prefix for portal creds) |
 | `staff_performance_daily` | Daily performance cache (staff, date, tickets, on_time) |
+| `staff_aliases` | Merged-away staff name → kept name (applied to every new record) |
+| `staff_merge_history` | Every staff merge / unlink, for the admin's Merge History |
 | `ticket_notes_history` | Note change tracking |
 
 ### 2. Ticket Model (models/ticket.py)
@@ -482,7 +484,9 @@ HTTP route handlers with dependency injection:
 | `/api/admin/delayed-tickets` | GET | Delayed tickets analysis |
 | `/api/admin/staff-list` | GET | All staff with counts per source |
 | `/api/admin/staff-merge-preview` | GET | Preview merge operation |
-| `/api/admin/staff-merge` | POST | Execute staff name merge |
+| `/api/admin/staff-merge` | POST | Execute staff name merge (also remembers the merged name, see Staff Management) |
+| `/api/admin/staff-aliases` | GET | Merged names grouped by kept name, plus merge history |
+| `/api/admin/staff-aliases/remove` | POST | `{alias}`: stop auto-merging a name |
 | `/api/admin/report-portal-stats` | GET | Portal stats for reports |
 | `/api/settings` | GET | Get all app settings |
 | `/api/settings/performance-thresholds` | GET/POST | Get/update performance thresholds |
@@ -1039,7 +1043,10 @@ Standalone reports page with date-filtered statistics.
 Merge duplicate staff names when the same person uses different names:
 1. **Staff List Table**: Shows all staff with record counts per source (ISP tickets, Znuny tickets, Articles, Site Visits)
 2. **Merge Staff Names**: Select source → target, preview affected records, execute merge
-3. **Recent Merges Log**: Shows history of merge operations
+3. **Merge History**: every merge and unlink, stored in `staff_merge_history` (survives reloads)
+4. **Edit merged names** (pencil on a staff row): lists the names merged into that person, with Unlink; "Add a name" merges another spelling in (it may not have appeared yet); "Rename" merges the person into a new name, so the old name and its merged names all move along
+
+**A merge is remembered.** `merge_staff_names` also writes `staff_aliases` (alias → kept name) in the same transaction. The write paths (`update_znuny_details`, `upsert_znuny_article`, `upsert_znuny_only_ticket`, `upsert_site_visit`, `update_site_visit`) pass names through `Database.resolve_staff_name()` / `resolve_visit_assignees()` (site visits compare in the normalised form), so a later Znuny sync stores the kept name instead of bringing the old one back. Aliases are cached per DB path in `Database._staff_alias_cache`, cleared on every alias change. Chains collapse (A→B then B→C makes A→C); the target never stays an alias, so there are no cycles; merging into a name that is already an alias goes to its kept name, unless it's an alias of the source, which swaps which name is kept. Unlinking only stops future merging: records already merged keep the kept name. Tests: `tests/test_staff_merge_service.py`.
 
 ### Config Tab (Admin → Config)
 - Portal credential sections (Dhiraagu, Ooredoo, ROL, Medianet, Znuny) with toggle password visibility
