@@ -1105,6 +1105,9 @@ The Znuny integration uses several optimization strategies:
 - `via` derived from `CommunicationChannelID` (1=Email, 2=Phone, 3=Internal); address parsed from the first Phone article body
 - Articles stored for ALL Znuny tickets (not just ISP-linked) to enable change tracking
 
+### Junk queue
+A Znuny ticket in the `Junk` queue (`znuny_client.is_junk_queue()`) never counts as created. The title search, account search and Create in Znuny's duplicate check skip it, and sync Step 2 doesn't link it. If an already linked ticket is moved to Junk, the 1-minute quick check (`sync_ticket_details`) unlinks it (`Database.unlink_znuny_ticket()`, logged to `system_logs`) and the ISP ticket shows as not in Znuny again, including in `/api/external/isp-tickets`. ISP tickets already completed on the portal aren't re-checked. Tests: `tests/test_znuny_junk_queue.py`.
+
 ### Smart Skip Logic
 - Skips tickets that are already fully synced
 - Prioritizes tickets with "site visit" in title

@@ -1101,6 +1101,27 @@ class Database:
             )
             logger.info(f"Updated Znuny status for ticket {ticket_id}: in_znuny={in_znuny}")
 
+    def unlink_znuny_ticket(self, ticket_id: int, znuny_ticket_id: str) -> bool:
+        """Undo the link between an ISP ticket and this Znuny ticket (it was moved
+        to the Junk queue): the ISP ticket is "not in Znuny" again. Does nothing
+        when the ISP ticket is linked to a different Znuny ticket by now."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                UPDATE tickets SET
+                    in_znuny = 0, znuny_ticket_id = NULL, znuny_created_at = NULL,
+                    znuny_created_by = NULL, znuny_address = NULL, znuny_url = NULL,
+                    updated_at = ?
+                WHERE id = ? AND znuny_ticket_id = ?
+            """, (now_maldives(), ticket_id, znuny_ticket_id))
+            if not cursor.rowcount:
+                return False
+            cursor.execute("UPDATE znuny_articles SET ticket_id = NULL WHERE ticket_id = ? AND znuny_ticket_id = ?",
+                           (ticket_id, znuny_ticket_id))
+            cursor.execute("UPDATE znuny_tickets SET isp_ticket_id = NULL WHERE isp_ticket_id = ? AND znuny_ticket_id = ?",
+                           (ticket_id, znuny_ticket_id))
+            return True
+
     def update_znuny_details(self, ticket_id: int, znuny_created_at: datetime = None,
                              znuny_created_by: str = None, znuny_address: str = None,
                              znuny_url: str = None):

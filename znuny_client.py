@@ -170,6 +170,12 @@ def parse_site_visit_article(article: ZnunyArticle, znuny_ticket_id: str) -> Sit
     )
 
 
+def is_junk_queue(queue: str | None) -> bool:
+    """A ticket in Znuny's Junk queue was discarded, so it never counts as the
+    Znuny ticket of an ISP ticket."""
+    return (queue or "").strip().lower() == "junk"
+
+
 def _title_has_ticket_id(title: str, ticket_id: str) -> bool:
     """True if ticket_id appears in title as a complete token, not as a substring
     of a longer id (e.g. searching for "165" must not match a title containing
@@ -410,8 +416,8 @@ class ZnunyClient:
         return [str(i) for i in ids]
 
     def find_existing_isp_tickets(self, search_term: str, account: str = None) -> list[dict]:
-        """Every Znuny ticket (any state) whose title carries this ISP ticket id
-        as a whole token -- by title search, plus an account-number fulltext
+        """Every Znuny ticket (any state, except the Junk queue) whose title
+        carries this ISP ticket id as a whole token -- by title search, plus an account-number fulltext
         search filtered to the same id (titles are free text, so either path
         alone can miss one). Raises ZnunyAPIError if Znuny can't be searched."""
         ids = set(self.ticket_search_strict(Title=f"*{search_term}*"))
@@ -426,6 +432,8 @@ class ZnunyClient:
             raise ZnunyAPIError("TicketGet.Failed", f"could not read {len(ids)} matching ticket(s)")
         matches = []
         for t in tickets:
+            if is_junk_queue(t.get("Queue")):
+                continue
             title = t.get("Title") or ""
             if _title_has_ticket_id(title, search_term) or \
                     self.extract_isp_ticket_id_from_title(title).get("ticket_id") == search_term:
@@ -667,7 +675,7 @@ class ZnunyClient:
         server-side TicketSearch by title for anything else (closed tickets or
         other services). The server-side search itself is substring-based
         (Title=*term*), so its candidates are re-filtered with the same exact
-        check before being trusted.
+        check before being trusted. Junk-queue tickets are left out.
 
         Returns list of dicts with ticket_number, title, href, state, queue,
         owner, priority.
@@ -676,6 +684,7 @@ class ZnunyClient:
         cached_matches = [
             t for t in self.get_open_tickets()
             if _title_has_ticket_id(t.get("title", ""), search_term)
+            and not is_junk_queue(t.get("queue"))
         ]
         if cached_matches:
             logger.info(f"Znuny search for '{search_term}': {len(cached_matches)} in open cache")
@@ -692,6 +701,7 @@ class ZnunyClient:
             self._ticket_to_summary(t)
             for t in tickets
             if _title_has_ticket_id(t.get("Title") or "", search_term)
+            and not is_junk_queue(t.get("Queue"))
         ]
         if matching:
             logger.info(f"Znuny search for '{search_term}': found {len(matching)} via TicketSearch")
@@ -700,7 +710,8 @@ class ZnunyClient:
         return matching
 
     def search_closed_by_account(self, account: str, ticket_id: str = None) -> list[dict]:
-        """Search Znuny tickets (any state) by account number via Fulltext.
+        """Search Znuny tickets (any state, except the Junk queue) by account
+        number via Fulltext.
 
         Returns list of dicts with ticket_number, title, href, created_at, znuny_url.
         If ticket_id is provided, only returns results whose title contains it.
@@ -718,7 +729,7 @@ class ZnunyClient:
         for t in tickets:
             tid = str(t.get("TicketID", ""))
             number = str(t.get("TicketNumber", ""))
-            if not number:
+            if not number or is_junk_queue(t.get("Queue")):
                 continue
             znuny_url = self._zoom_url(tid)
             results.append({

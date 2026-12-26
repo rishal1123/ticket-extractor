@@ -6,7 +6,7 @@ import time
 from datetime import timedelta
 from typing import Dict, List, Optional
 from database import Database, now_maldives
-from znuny_client import ZnunyClient, parse_site_visit_article
+from znuny_client import ZnunyClient, is_junk_queue, parse_site_visit_article
 from utils.logger import get_logger
 
 logger = get_logger("znuny_service")
@@ -27,6 +27,18 @@ class ZnunyService:
             self._znuny_client = ZnunyClient()
         return self._znuny_client
 
+    def _unlink_if_junk(self, ticket, details) -> bool:
+        """A linked Znuny ticket that sits in the Junk queue doesn't count as
+        created: unlink it. True when it is junk."""
+        if not details or not is_junk_queue(details.queue):
+            return False
+        if self.db.unlink_znuny_ticket(ticket.id, ticket.znuny_ticket_id):
+            message = (f"Znuny ticket {ticket.znuny_ticket_id} is in the Junk queue; "
+                       f"{ticket.portal} {ticket.ticket_id} is no longer marked as in Znuny")
+            logger.info(message)
+            self.db.log_system("info", "znuny", message)
+        return True
+
     def check_ticket_in_znuny(self, ticket_id: int) -> Dict:
         """
         Check if a ticket exists in Znuny and update its status.
@@ -45,6 +57,9 @@ class ZnunyService:
         search_term = ticket.account if ticket.portal == "rol" and ticket.account else ticket.ticket_id
 
         try:
+            if ticket.znuny_ticket_id:
+                self._unlink_if_junk(ticket, self.znuny_client.get_ticket_details(
+                    ticket.znuny_ticket_id, bypass_cache=True))
             exists, znuny_id = self.znuny_client.check_ticket_sync(search_term)
             self.db.update_znuny_status(ticket_id, exists, znuny_id)
 
@@ -81,6 +96,9 @@ class ZnunyService:
             details = self.znuny_client.get_ticket_details(ticket.znuny_ticket_id, bypass_cache=bypass_cache)
             if not details:
                 return {"success": False, "message": "Could not fetch Znuny details"}
+            if self._unlink_if_junk(ticket, details):
+                return {"success": False,
+                        "message": "The Znuny ticket is in the Junk queue, so it no longer counts as created"}
 
             # Update ticket with Znuny details - use actual Znuny creation time
             self.db.update_znuny_details(
@@ -521,6 +539,8 @@ class ZnunyService:
                 for ticket in unsynced_isp:
                     try:
                         details = self.znuny_client.get_ticket_details(ticket.znuny_ticket_id)
+                        if self._unlink_if_junk(ticket, details):
+                            continue
                         if details:
                             step0_processed_ids.add(ticket.znuny_ticket_id)
                             self.db.update_znuny_details(
@@ -723,7 +743,9 @@ class ZnunyService:
                     isp_info = self.znuny_client.extract_isp_ticket_id_from_title(title)
                     isp_ticket = None
 
-                    if isp_info["portal"] and isp_info["ticket_id"]:
+                    # A Junk-queue ticket is catalogued below but never linked.
+                    if (isp_info["portal"] and isp_info["ticket_id"]
+                            and not is_junk_queue(ticket_info.get("queue"))):
                         isp_ticket = self.db.get_ticket_by_portal_id(
                             isp_info["portal"], isp_info["ticket_id"]
                         )
