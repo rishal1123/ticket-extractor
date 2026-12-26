@@ -42,6 +42,7 @@
     </style>
 </head>
 <body>
+{% set address_qs = ('&address=' ~ (edited_address|urlencode)) if edited_address else '' %}
 <div class="wrap">
     <div class="d-flex justify-content-between align-items-center mb-3">
         <div>
@@ -54,11 +55,11 @@
         </div>
         <div class="d-flex gap-2">
             {% if result.relocation %}
-                <a class="btn btn-outline-secondary btn-sm" href="/tickets/{{ db_id }}/format?relocation=0">
+                <a class="btn btn-outline-secondary btn-sm" href="/tickets/{{ db_id }}/format?relocation=0{{ address_qs }}">
                     <i class="bi bi-arrow-left me-1"></i>New Service
                 </a>
             {% elif result.relocation_possible %}
-                <a class="btn btn-warning btn-sm" href="/tickets/{{ db_id }}/format?relocation=1">
+                <a class="btn btn-warning btn-sm" href="/tickets/{{ db_id }}/format?relocation=1{{ address_qs }}">
                     <i class="bi bi-box-arrow-right me-1"></i>Convert to Relocation
                 </a>
             {% endif %}
@@ -119,6 +120,22 @@
         {% for w in result.warnings %}
         <div class="alert alert-info py-2"><i class="bi bi-info-circle me-1"></i>{{ w }}</div>
         {% endfor %}
+        <form method="get" action="/tickets/{{ db_id }}/format" class="mb-3" id="addressForm">
+            {% if relocation_param is not none %}<input type="hidden" name="relocation" value="{{ 1 if relocation_param else 0 }}">{% endif %}
+            <label for="addressInput" class="form-label small fw-semibold mb-1">{{ 'New Address' if result.relocation else 'Address' }}</label>
+            <div class="input-group input-group-sm">
+                <input type="text" class="form-control" id="addressInput" name="address" maxlength="150" required
+                       autocomplete="off" spellcheck="false" value="{{ edited_address or original_address }}">
+                <button type="submit" class="btn btn-outline-primary">Update</button>
+                {% if edited_address %}
+                <a class="btn btn-outline-secondary" id="addressReset"
+                   href="/tickets/{{ db_id }}/format{% if relocation_param is not none %}?relocation={{ 1 if relocation_param else 0 }}{% endif %}">Reset</a>
+                {% endif %}
+            </div>
+            {% if edited_address %}
+            <div class="form-text" id="addressEdited">Address changed on this page only. From the portal: {{ original_address or 'none' }}.</div>
+            {% endif %}
+        </form>
         <pre class="block" id="block">{{ result.text }}</pre>
         <div id="htmlBlock" style="display:none">{{ result.html|safe }}</div>
         {% if result.footnote %}
@@ -283,6 +300,7 @@
     // Signed-in admins skip the password; if their sign-in has lapsed (e.g.
     // the server restarted) a 403 brings the password box back.
     let signedIn = {{ 'true' if admin_signed_in else 'false' }};
+    const editedAddress = {{ edited_address|tojson }};
     const pwdGroup = document.getElementById('adminPasswordGroup');
 
     document.getElementById('createZnunyModal')
@@ -304,7 +322,10 @@
             res = await fetch(`/api/tickets/{{ db_id }}/create-in-znuny${qs}`, {
                 method: 'POST', cache: 'no-store', credentials: 'same-origin',
                 headers,
-                body: JSON.stringify(customerId ? { customer_id: customerId.value } : {})
+                body: JSON.stringify({
+                    ...(customerId ? { customer_id: customerId.value } : {}),
+                    ...(editedAddress ? { address: editedAddress } : {}),
+                })
             });
             data = await res.json().catch(() => ({}));
         } catch (e) {

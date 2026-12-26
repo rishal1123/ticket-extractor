@@ -612,6 +612,10 @@ operating_hours_enabled, operating_hours_start, operating_hours_end
 - Not ported: the TicketCreator's FSAN-sheet gate (this app has no FSAN DB) and its Agent-UI Customer-Information-Center duplicate-ticket scrape (the REST duplicate check above replaces it).
 - Tickets are created on the Znuny this app is configured for (`cfg_ZNUNY_URL`). The agent account comes from **Admin → Config → Znuny Ticket Creation** (`cfg_ZNUNY_CREATE_USERNAME` / `cfg_ZNUNY_CREATE_PASSWORD`). When either field is blank it falls back to the Znuny API account (`ZnunyClient.create_credentials()`). Only TicketCreate uses the creation account; the duplicate search and all sync reads stay on the API account. Whichever account is used needs create permission on the OAN service/queues. The create dialog shows which account it will use ("Created as").
 
+### Editing the address on the format page
+
+Anyone can change the address in the Address (New Address on a relocation) field of `/tickets/{id}/format`. It reloads the page with `?address=…`, and `with_address()` puts it in the title and address line, so Copy and Create in Znuny both use it (the create request carries it as `address`, and it becomes the default CustomerID). Nothing is saved: the ticket's stored address, the ONT check and other viewers are unaffected.
+
 ### Relocation old service (NocBot, then Znuny history)
 
 A Relocation's Old Address / Old SVLAN | CVLAN / HDC ONT FSAN (Old) come from NocBot (the account's provisioned service). `services/relocation_history.py` fills whatever NocBot doesn't have from the customer's earlier Znuny tickets: the customer user is the account, and its newest earlier **New Service** or **Relocation** ticket's first article lists the service (`Address`/`New Address`, `SVLAN | CVLAN`/`New SVLAN / CVLAN`, `HDC ONT FSAN`/`HDC ONT FSAN (New)`; the ticket's CustomerID when there's no address line).

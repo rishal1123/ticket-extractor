@@ -557,7 +557,75 @@ class TestCustomerFields:
         assert client.post(url, headers=headers, json={"customer_id": "BLD-9"}).status_code == 200
         assert client.post(url, headers=headers, json={}).status_code == 200
         assert client.post(url, headers=headers).status_code == 200
-        assert seen == [(5, None, "BLD-9"), (5, None, None), (5, None, None)]
+        assert client.post(url, headers=headers, json={"address": "H7"}).status_code == 200
+        assert seen == [(5, None, "BLD-9", None), (5, None, None, None), (5, None, None, None),
+                        (5, None, None, "H7")]
+
+
+class TestEditedAddress:
+    """The Address field on the formatted-ticket page (?address=)."""
+
+    @pytest.fixture
+    def page(self, client, isolated_db_path, monkeypatch):
+        db_id, _, _ = Database().upsert_ticket(Ticket(
+            portal="ooredoo", ticket_id="168001", account="7001", address="BLD-01-02",
+            customer_name="Fathmath Test"))
+
+        def get(text=OOREDOO_NEW, as_relocation=False, **params):
+            monkeypatch.setattr("controllers.pages.format_ticket_dump",
+                                lambda *a, **k: _formatted(text, as_relocation))
+            res = client.get(f"/tickets/{db_id}/format", params=params)
+            assert res.status_code == 200
+            return res.text
+        return get
+
+    @staticmethod
+    def _block(page_html):
+        return html.unescape(re.search(r'<pre class="block" id="block">(.*?)</pre>', page_html, re.S).group(1))
+
+    def test_page_uses_typed_address_everywhere(self, page):
+        out = page(address=" H7-18-03 ")
+        assert self._block(out) == OOREDOO_NEW.replace("BLD-01-02", "H7-18-03")
+        copied = re.search(r'id="htmlBlock"[^>]*>(.*?)</div>', out, re.S).group(1)
+        assert "Address: H7-18-03" in copied and "BLD-01-02" not in copied
+        assert 'id="customerIdPreview">H7-18-03<' in out
+        assert 'const editedAddress = "H7-18-03"' in out
+        assert "From the portal: BLD-01-02." in out
+
+    @pytest.mark.parametrize("address", ["", "-", "BLD-01-02"])
+    def test_blank_or_same_address_changes_nothing(self, page, address):
+        out = page(address=address)
+        assert self._block(out) == OOREDOO_NEW and 'id="addressEdited"' not in out
+
+    def test_relocation_keeps_old_address_and_edit(self, page):
+        out = page(OOREDOO_RELOCATION, True, address="H7 & 3", relocation="1")
+        assert "New Address: H7 & 3\n" in self._block(out) and "Old Address: OLD-09-09\n" in self._block(out)
+        assert "?relocation=0&address=H7%20%26%203" in html.unescape(out)
+
+    def test_typed_address_is_escaped(self, page):
+        out = page(address='"><script>alert(1)</script>')
+        assert "<script>alert(1)" not in out
+
+    def test_missing_address_can_be_filled_in(self, page):
+        out = page(OOREDOO_NEW.replace("BLD-01-02", ""), address="H7-18-03")
+        assert self._block(out) == OOREDOO_NEW.replace("BLD-01-02", "H7-18-03")
+        assert 'id="missingFieldsWarning"' not in out
+
+    def test_create_sends_typed_address(self, db_ticket, monkeypatch):
+        db, db_id = db_ticket
+        fake = FakeZnuny(missing_customer=True)
+        customers = FakeCustomers(fake)
+        _service(db, fake, monkeypatch, customers=customers).create(db_id, address="H7-18-03")
+        ticket, article, _ = fake.created[0]
+        assert " - H7-18-03 / " in ticket["Title"] and "Address: H7-18-03<" in article["Body"]
+        assert customers.calls[0][1]["UserCustomerID"] == "H7-18-03"
+        assert customers.also_checked == ["BLD-01-02"]
+        assert db.get_ticket_by_id(db_id).address == "BLD-01-02"
+
+    def test_customer_id_wins_over_typed_address(self):
+        plan = zc.build_plan(_ticket(address="BLD-01-02"), zc.with_address(_formatted(), "H7-18-03"),
+                             "BLD-01-02", "H7-18-03")
+        assert "Address: BLD-01-02\n" in plan.body
 
 
 class TestSignedInAdmin:

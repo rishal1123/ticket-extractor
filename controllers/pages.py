@@ -12,7 +12,7 @@ import os
 from config import Config, APP_VERSION
 from database import Database
 from utils.ticket_formatter import format_ticket_dump, manual_from_ticket
-from services.znuny_create_service import build_plan
+from services.znuny_create_service import build_plan, clean_address, formatted_address, with_address
 from services import admin_session
 
 router = APIRouter()
@@ -70,7 +70,8 @@ async def tickets_page(request: Request):
 
 
 @router.get("/tickets/{ticket_id}/format", response_class=HTMLResponse)
-async def ticket_format_page(request: Request, ticket_id: int, relocation: Optional[bool] = None):
+async def ticket_format_page(request: Request, ticket_id: int, relocation: Optional[bool] = None,
+                             address: Optional[str] = None):
     """Standalone page (opened in a new tab) showing the standardized, formatted
     ticket block for an ISP ticket, generated from its captured portal dump.
 
@@ -79,7 +80,10 @@ async def ticket_format_page(request: Request, ticket_id: int, relocation: Optio
     existing service to relocate from?) and formatted/filled accordingly,
     otherwise New Service. ``?relocation=1``/``?relocation=0`` force the
     Relocation/New Service template regardless (the manual toggle links, or
-    the account already existing in Znuny)."""
+    the account already existing in Znuny).
+
+    ``?address=`` shows the ticket with that address instead of the extracted
+    one (the page's Address field). Nothing is saved."""
     db = Database()
     ticket = db.get_ticket_by_id(ticket_id)
     if not ticket:
@@ -99,10 +103,15 @@ async def ticket_format_page(request: Request, ticket_id: int, relocation: Optio
                 "znuny_url": ticket.znuny_url if ticket.in_znuny else None,
                 "address": ticket.address or "",
                 "ont_exists": db.get_ont_status(ticket_id)["ont_exists"]}
+    original_address = formatted_address(result)
+    address = clean_address(address)
+    if not result["ok"] or address == original_address:
+        address = ""
+    result = with_address(result, address)
     # What "Create in Znuny" would send, computed from the same formatted
     # result shown on the page (no extra network) -- the create endpoint
     # re-runs these rules server-side before anything is sent.
-    plan = build_plan(ticket, result) if ticket else None
+    plan = build_plan(ticket, result, address=address) if ticket else None
     # Same fallback as ZnunyClient.create_credentials(): the dedicated
     # creation account when both fields are set, else the sync account.
     create_as = (Config.get_znuny_create_username()
@@ -115,7 +124,8 @@ async def ticket_format_page(request: Request, ticket_id: int, relocation: Optio
         "ticket_format.html",
         {"request": request, "result": result, "meta": meta, "db_id": ticket_id,
          "plan": plan, "relocation_param": relocation, "create_as": create_as,
-         "admin_signed_in": admin_signed_in}
+         "admin_signed_in": admin_signed_in, "edited_address": address,
+         "original_address": original_address}
     )
 
 

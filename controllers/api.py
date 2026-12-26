@@ -536,6 +536,9 @@ async def create_ticket_in_znuny(
         default=None, embed=True, max_length=150,
         description="CustomerID for the customer user, used only if Znuny has none for the "
                     "account yet. Omit to use the ticket's address."),
+    address: Optional[str] = Body(
+        default=None, embed=True, max_length=150,
+        description="The format page's ?address=: use this address instead of the extracted one."),
     x_admin_password: str = Header(default=""),
     db: Database = Depends(get_db),
 ):
@@ -552,7 +555,7 @@ async def create_ticket_in_znuny(
         raise HTTPException(status_code=403, detail="Invalid admin password")
     try:
         created = await run_in_threadpool(ZnunyCreateService(db).create, ticket_id, relocation,
-                                          customer_id)
+                                          customer_id, address)
     except CreateBlocked as e:
         return JSONResponse(status_code=409, content={"success": False, "message": str(e)})
     return JSONResponse(content={"success": True, **created})

@@ -225,7 +225,33 @@ def replace_address(title: str, body: str, address: str) -> tuple[str, str]:
                   body, count=1, flags=re.MULTILINE)
     if old:
         title = re.sub(rf"(?<= - ){re.escape(old)}(?=\s*(?:/|$))", lambda m: address, title, count=1)
+    else:   # "{ISP} - {Type} -  / ...": the title's address segment is empty too
+        title = re.sub(r" -\s+(?=/)", lambda m: f" - {address} ", title, count=1)
     return title, body
+
+
+def formatted_address(formatted: dict) -> str:
+    """The (new) address the formatted ticket shows, "" when it has none."""
+    _, body = split_formatted(formatted.get("text") or "")
+    return _line_value(body, ("New Address", "Address")) or ""
+
+
+def with_address(formatted: dict, address: Optional[str]) -> dict:
+    """The format_ticket_dump() result with `address` (typed on the format
+    page) in place of the extracted one. Blank or unchanged: returned as is."""
+    address = clean_address(address)
+    if not address or not formatted.get("ok") or address == formatted_address(formatted):
+        return formatted
+    from formatter.services.clipboard import text_to_html
+    title, body = replace_address(*split_formatted(formatted["text"]), address)
+    text = f"{title}\n\n{body}"
+    return {**formatted, "text": text, "html": text_to_html(text)}
+
+
+def clean_address(address: Optional[str]) -> str:
+    """One line, single spaces; "" for a blank or dashes-only value."""
+    address = " ".join((address or "").split())[:150]
+    return address if address.strip("-– ") else ""
 
 
 def split_formatted(text: str) -> tuple[str, str]:
@@ -235,7 +261,8 @@ def split_formatted(text: str) -> tuple[str, str]:
     return title.strip(), body.strip()
 
 
-def build_plan(ticket, formatted: dict, customer_id: Optional[str] = None) -> CreatePlan:
+def build_plan(ticket, formatted: dict, customer_id: Optional[str] = None,
+               address: Optional[str] = None) -> CreatePlan:
     """Apply every rule to a ticket + its format_ticket_dump() result.
 
     Pure (no network) so the page can show the exact payload before the
@@ -243,7 +270,10 @@ def build_plan(ticket, formatted: dict, customer_id: Optional[str] = None) -> Cr
     `customer_id` is the CustomerID the admin typed in the dialog: used for a
     new customer user and, when it differs from the ticket's address, as the
     address in the ticket itself. None means the ticket's address.
+    `address` is the address typed on the format page: `formatted` must already
+    carry it (with_address), and it stands in for the ticket's address here.
     """
+    address = clean_address(address) or " ".join((getattr(ticket, "address", None) or "").split())
     plan = CreatePlan()
     portal = (ticket.portal or "").lower()
 
@@ -301,7 +331,7 @@ def build_plan(ticket, formatted: dict, customer_id: Optional[str] = None) -> Cr
     # In this Znuny the CustomerID is the address code, so an edited one is
     # also the address the ticket must show.
     typed_id = " ".join((customer_id or "").split())
-    if typed_id.strip("-– ") and typed_id != " ".join((getattr(ticket, "address", None) or "").split()):
+    if typed_id.strip("-– ") and typed_id != address:
         title, body = replace_address(title, body, typed_id)
 
     if not title or not body:
@@ -333,7 +363,8 @@ def build_plan(ticket, formatted: dict, customer_id: Optional[str] = None) -> Cr
         "IsVisibleForCustomer": 0,
     }
     plan.dynamic_fields = [{"Name": ISP_TICKET_DYNAMIC_FIELD, "Value": ticket.ticket_id}]
-    _plan_customer(plan, ticket, body, customer_id)
+    _plan_customer(plan, ticket, body, address if customer_id is None else customer_id,
+                   typed=customer_id is not None)
     return plan
 
 
@@ -351,17 +382,14 @@ def customer_last_name(stored: Optional[str], body: str) -> str:
     return stored or extracted
 
 
-def _plan_customer(plan: CreatePlan, ticket, body: str, customer_id: Optional[str] = None) -> None:
+def _plan_customer(plan: CreatePlan, ticket, body: str, customer_id: str, typed: bool) -> None:
     """The customer user created if Znuny has none for this account. Same
     inputs the TicketCreator gets from /api/external/isp-tickets: the
-    ticket's address (the CustomerID, unless the admin typed another one),
-    customer name and phone."""
+    ticket's address (the CustomerID, unless the admin typed another one:
+    `typed`), customer name and phone."""
     from services.znuny_customer_service import UnsupportedProvider, customer_fields
 
-    if customer_id is None:
-        address = (getattr(ticket, "address", None) or "").strip()
-    else:
-        address = " ".join(customer_id.split())
+    address = " ".join(customer_id.split())
     name = customer_last_name(getattr(ticket, "customer_name", None), body)
     phone = (_line_value(body, ("Phone",)) or "").strip()
     try:
@@ -376,7 +404,7 @@ def _plan_customer(plan: CreatePlan, ticket, body: str, customer_id: Optional[st
         plan.customer_note = (
             "The ticket has no address to use as the CustomerID, so a missing customer user "
             "can't be created unless you enter one."
-            if customer_id is None else
+            if not typed else
             "No CustomerID was entered, so the customer user can't be created.")
         return
     plan.customer = fields
@@ -461,16 +489,17 @@ class ZnunyCreateService:
                                   new_address=ticket.address, own_ticket_id=ticket.ticket_id)
 
     def plan_for(self, db_id: int, relocation: Optional[bool] = None,
-                 formatted: dict = None, customer_id: Optional[str] = None) -> tuple[object, CreatePlan]:
+                 formatted: dict = None, customer_id: Optional[str] = None,
+                 address: Optional[str] = None) -> tuple[object, CreatePlan]:
         ticket = self.db.get_ticket_by_id(db_id)
         if not ticket:
             raise CreateBlocked("Ticket not found.")
         if formatted is None:
             formatted = self._format(ticket, relocation)
-        return ticket, build_plan(ticket, formatted, customer_id)
+        return ticket, build_plan(ticket, with_address(formatted, address), customer_id, address)
 
     def create(self, db_id: int, relocation: Optional[bool] = None,
-               customer_id: Optional[str] = None) -> dict:
+               customer_id: Optional[str] = None, address: Optional[str] = None) -> dict:
         """Re-runs every rule server-side, checks Znuny live for a duplicate,
         creates the ticket and links it. Raises CreateBlocked with a
         user-facing reason when anything stops it."""
@@ -481,7 +510,7 @@ class ZnunyCreateService:
             raise CreateBlocked("A create for this ticket is already in progress.")
         try:
             # Re-read inside the lock so a create that just finished is seen.
-            ticket, plan = self.plan_for(db_id, relocation, customer_id=customer_id)
+            ticket, plan = self.plan_for(db_id, relocation, customer_id=customer_id, address=address)
             if plan.blockers:
                 raise CreateBlocked(" ".join(plan.blockers))
 
