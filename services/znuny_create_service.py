@@ -213,6 +213,21 @@ def strip_contract_status_line(body: str) -> str:
     return _CONTRACT_STATUS_LINE_RE.sub("", body) if body else body
 
 
+def replace_address(title: str, body: str, address: str) -> tuple[str, str]:
+    """Put `address` in the body's "Address"/"New Address" line and in the
+    title's address segment ("{ISP} - {Type} - {address} / ..."). A relocation's
+    "Old Address" is left alone. The dialog's live preview (ticket_format.html)
+    applies the same rule."""
+    old = _line_value(body, ("New Address", "Address"))
+    if old is None:
+        return title, body
+    body = re.sub(r"^((?:New )?Address\s*:)[^\n]*", lambda m: f"{m.group(1)} {address}",
+                  body, count=1, flags=re.MULTILINE)
+    if old:
+        title = re.sub(rf"(?<= - ){re.escape(old)}(?=\s*(?:/|$))", lambda m: address, title, count=1)
+    return title, body
+
+
 def split_formatted(text: str) -> tuple[str, str]:
     """The formatter's block is "{title}\\n\\n{body}" (same split the external
     export uses for formatted_title/formatted_body)."""
@@ -225,8 +240,9 @@ def build_plan(ticket, formatted: dict, customer_id: Optional[str] = None) -> Cr
 
     Pure (no network) so the page can show the exact payload before the
     admin confirms, and the create endpoint can re-run it server-side.
-    `customer_id` is the CustomerID the admin typed in the dialog for a new
-    customer user; None means the ticket's address.
+    `customer_id` is the CustomerID the admin typed in the dialog: used for a
+    new customer user and, when it differs from the ticket's address, as the
+    address in the ticket itself. None means the ticket's address.
     """
     plan = CreatePlan()
     portal = (ticket.portal or "").lower()
@@ -281,6 +297,12 @@ def build_plan(ticket, formatted: dict, customer_id: Optional[str] = None) -> Cr
         title = _PLACEHOLDER_RE.sub("", title)
         body = _PLACEHOLDER_RE.sub("", body)
         plan.notes.append("Left blank (no value available): " + ", ".join(dict.fromkeys(blanked)))
+
+    # In this Znuny the CustomerID is the address code, so an edited one is
+    # also the address the ticket must show.
+    typed_id = " ".join((customer_id or "").split())
+    if typed_id.strip("-– ") and typed_id != " ".join((getattr(ticket, "address", None) or "").split()):
+        title, body = replace_address(title, body, typed_id)
 
     if not title or not body:
         plan.blockers.append("The formatted ticket has no title or body.")

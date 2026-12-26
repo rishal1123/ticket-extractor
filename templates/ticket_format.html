@@ -154,6 +154,13 @@
                         </td></tr>
                         <tr><th>Queue</th><td>{{ plan.ticket.Queue or '—' }}</td></tr>
                         <tr><th>Customer user</th><td>{{ plan.ticket.CustomerUser or '—' }}</td></tr>
+                        {% if plan.customer_id_editable %}
+                        <tr><th><label for="customerIdInput">CustomerID</label></th><td>
+                            <input type="text" class="form-control form-control-sm" id="customerIdInput" maxlength="150"
+                                   autocomplete="off" spellcheck="false" value="{{ plan.customer.UserCustomerID if plan.customer else '' }}">
+                            <div class="form-text">If you change it, the ticket's address changes too. It must already exist in Znuny. An existing customer user keeps its own CustomerID.</div>
+                        </td></tr>
+                        {% endif %}
                         <tr><th>Service / SLA</th><td>{{ plan.ticket.Service }} / {{ plan.ticket.SLA }}</td></tr>
                         <tr><th>State / Priority</th><td>{{ plan.ticket.State }} / Regular</td></tr>
                         <tr><th>ISPTicket field</th><td>{{ plan.dynamic_fields[0].Value }}</td></tr>
@@ -161,10 +168,10 @@
                     </tbody>
                 </table>
                 <div class="small fw-semibold mb-1">Title</div>
-                <pre class="block mb-3">{{ plan.ticket.Title }}</pre>
+                <pre class="block mb-3" id="titlePreview">{{ plan.ticket.Title }}</pre>
                 <div class="small fw-semibold mb-1">Article (Phone, internal note)</div>
                 {# article_html escapes every value, so the HTML is safe to render #}
-                <div class="block mb-3">{{ plan.article.Body|safe }}</div>
+                <div class="block mb-3" id="articlePreview">{{ plan.article.Body|safe }}</div>
                 <div class="small fw-semibold mb-1">If Znuny has no customer user {{ plan.ticket.CustomerUser }}</div>
                 {% if plan.customer %}
                 <p class="small text-body-secondary mb-1">
@@ -177,23 +184,11 @@
                         <tr><th>First / last name</th><td>{{ plan.customer.UserFirstname }} / {{ plan.customer.UserLastname or '—' }}</td></tr>
                         <tr><th>Email</th><td>{{ plan.customer.UserEmail }}</td></tr>
                         <tr><th>Phone</th><td>{{ plan.customer.UserPhone or '—' }}</td></tr>
-                        <tr><th><label for="customerIdInput">CustomerID</label></th><td>
-                            <input type="text" class="form-control form-control-sm" id="customerIdInput" maxlength="150"
-                                   autocomplete="off" spellcheck="false" value="{{ plan.customer.UserCustomerID }}">
-                            <div class="form-text">Edit if the address isn't the right CustomerID. It must already exist in Znuny.</div>
-                        </td></tr>
+                        <tr><th>CustomerID</th><td id="customerIdPreview">{{ plan.customer.UserCustomerID }}</td></tr>
                     </tbody>
                 </table>
                 {% else %}
                 <p class="small text-body-secondary mb-3">{{ plan.customer_note or 'It can’t be created automatically.' }} The ticket is then not created.</p>
-                {% if plan.customer_id_editable %}
-                <div class="mb-3">
-                    <label for="customerIdInput" class="form-label small fw-semibold">CustomerID</label>
-                    <input type="text" class="form-control form-control-sm" id="customerIdInput" maxlength="150"
-                                   autocomplete="off" spellcheck="false" value="">
-                    <div class="form-text">It must already exist in Znuny.</div>
-                </div>
-                {% endif %}
                 {% endif %}
                 {% endif %}
                 {% if plan.can_create %}
@@ -246,6 +241,36 @@
         box.className = 'alert py-2 ' + (found === true ? 'alert-success' : found === false ? 'alert-danger' : 'alert-warning');
         box.textContent = (data.message || data.detail || 'ONT check failed.')
             + (data.address ? ` (looked up: ${data.address})` : '');
+    });
+})();
+
+// Show an edited CustomerID in the title/article preview. Same rule as
+// replace_address() in services/znuny_create_service.py, which builds what is sent.
+(function previewCustomerId() {
+    const input = document.getElementById('customerIdInput');
+    const title = document.getElementById('titlePreview');
+    const article = document.getElementById('articlePreview');
+    if (!input || !title || !article) return;
+    const initial = input.value;
+    const titleText = title.textContent;
+    const cell = document.getElementById('customerIdPreview');
+    const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
+    let line = null;
+    while (!line && walker.nextNode()) {
+        if (/^(New )?Address\s*:/.test(walker.currentNode.data)) line = walker.currentNode;
+    }
+    const lineText = line ? line.data : '';
+    const [, label, old] = lineText.match(/^((?:New )?Address\s*:)\s*(.*?)\s*$/) || [];
+    input.addEventListener('input', () => {
+        const id = input.value.trim().replace(/\s+/g, ' ');
+        const edited = id.replace(/[-– ]/g, '') && id !== initial;
+        if (cell) cell.textContent = id || '—';
+        if (!line) return;
+        line.data = edited ? `${label} ${id}` : lineText;
+        const at = old ? titleText.indexOf(` - ${old}`) : -1;
+        const end = at + 3 + (old || '').length;
+        title.textContent = edited && at !== -1 && /^\s*(\/|$)/.test(titleText.slice(end))
+            ? titleText.slice(0, at + 3) + id + titleText.slice(end) : titleText;
     });
 })();
 

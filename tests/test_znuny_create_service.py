@@ -300,6 +300,28 @@ class TestCreate:
         assert customers.calls[0][1]["UserCustomerID"] == "BLD-01-03"
         assert customers.also_checked == ["BLD-01-02"]   # the ticket's own address still checked
 
+    @pytest.mark.parametrize("missing", [True, False])
+    def test_edited_customer_id_is_the_ticket_address(self, db_ticket, monkeypatch, missing):
+        db, db_id = db_ticket
+        fake = FakeZnuny(missing_customer=missing)
+        _service(db, fake, monkeypatch, customers=FakeCustomers(fake)).create(db_id, customer_id="H7-18-03")
+        ticket, article, _ = fake.created[0]
+        assert ticket["Title"].startswith("Ooredoo - New Service - H7-18-03 / Account #: 7001")
+        assert article["Subject"] == ticket["Title"]
+        assert "<br>Address: H7-18-03<br>" in article["Body"]
+        assert "BLD-01-02" not in article["Body"] + ticket["Title"]
+
+    def test_edited_customer_id_keeps_old_address(self):
+        plan = zc.build_plan(_ticket(address="BLD-01-02"),
+                             _formatted(OOREDOO_RELOCATION, relocation=True), "H7-18-03")
+        assert "New Address: H7-18-03\n" in plan.body and "Old Address: OLD-09-09\n" in plan.body
+        assert " - H7-18-03 / " in plan.ticket["Title"]
+
+    @pytest.mark.parametrize("customer_id", [None, "", "-", "STORED-1"])
+    def test_unedited_customer_id_leaves_ticket_text(self, customer_id):
+        plan = zc.build_plan(_ticket(address="STORED-1"), _formatted(), customer_id)
+        assert "Address: BLD-01-02\n" in plan.body and " - BLD-01-02 / " in plan.ticket["Title"]
+
     def test_blank_customer_id_creates_no_customer(self, db_ticket, monkeypatch):
         db, db_id = db_ticket
         fake = FakeZnuny(missing_customer=True)
