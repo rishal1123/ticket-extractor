@@ -1,10 +1,9 @@
 """Create a missing Znuny CustomerUser through the Agent web UI.
 
 Znuny's GenericTicketConnectorREST webservice has no operation to create a
-CustomerUser, so when TicketCreate fails with "no such CustomerUser" the
-Create in Znuny flow (services/znuny_create_service.py) creates the customer
-here, through the "Add Customer User" admin form, and retries TicketCreate
-once. Ported from the sibling Znuny_API_TicketCreator project:
+CustomerUser, so the Create in Znuny flow (services/znuny_create_service.py)
+looks the customer user up here first, and when there is none creates it
+through the "Add Customer User" admin form before TicketCreate. Ported from the sibling Znuny_API_TicketCreator project:
 
 - field mapping and the form submit: models/browser_fallback.py
 - the same-address duplicate check: models/browser_dupcheck.py
@@ -384,6 +383,12 @@ class ZnunyCustomerCreator:
         self.base_url = base_url
         self.username = username
         self.password = password
+
+    def lookup(self, login: str) -> Optional[dict]:
+        """The existing customer user's details (parse_customer_info_text), or
+        None when Znuny has no such login. Raises when it can't be checked."""
+        with ZnunyAgentUI(self.base_url, self.username, self.password) as ui:
+            return ui.customer_user_info(login)
 
     def create(self, portal: str, fields: dict, also_check: Optional[str] = None) -> str:
         """`also_check`: the ticket's address, searched for conflicts too when

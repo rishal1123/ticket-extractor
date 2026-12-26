@@ -11,10 +11,11 @@ called out where they apply; the main ones:
   see formatter/model/ticket_model.py), i.e. what the admin is looking at on
   the page. The TicketCreator trusts that same output as-is whenever it
   already has the New/Old Address shape (its extractor_already_relocated).
-- A missing Znuny CustomerUser is created through the Agent UI and the
-  TicketCreate retried once (services/znuny_customer_service.py, ported from
-  the TicketCreator's browser fallback), but without its FSAN-sheet gate:
-  this app has no FSAN data.
+- The CustomerUser is looked up in the Agent UI first. An existing one must
+  have the ticket's address as its CustomerID (customer_mismatch). A missing
+  one is created there (services/znuny_customer_service.py, ported from the
+  TicketCreator's browser fallback), but without its FSAN-sheet gate: this app
+  has no FSAN data.
 - The duplicate check uses REST TicketSearch (routed on the Znuny this app
   syncs from), not the TicketCreator's Customer Information Center scrape.
 """
@@ -410,6 +411,26 @@ def _plan_customer(plan: CreatePlan, ticket, body: str, customer_id: str, typed:
     plan.customer = fields
 
 
+def customer_mismatch(plan: CreatePlan, customer: dict) -> str:
+    """Why an existing customer user doesn't belong to this ticket's address,
+    or "" when it does. In this Znuny the CustomerID is the address code, so
+    the two must be equal (case and spaces ignored). A relocating customer may
+    still be registered at the old address, so that one is accepted too."""
+    from services.bulk_disconnect_service import same_code
+
+    in_znuny = (customer.get("customer_id") or "").strip()
+    address = _line_value(plan.body, ("New Address", "Address")) or ""
+    accepted = [address]
+    if plan.relocation:
+        accepted.append(_line_value(plan.body, ("Old Address",)) or "")
+    if any(same_code(in_znuny, a) for a in accepted):
+        return ""
+    shown = " or ".join(f"'{a}'" for a in accepted if a) or "(empty)"
+    return (f"Customer user '{plan.ticket['CustomerUser']}' already exists in Znuny with CustomerID "
+            f"'{in_znuny or '(empty)'}', but the ticket's address is {shown}. They must match. "
+            "Correct the address here or the CustomerID in Znuny, then try again. Nothing was created.")
+
+
 def search_term_for(ticket) -> str:
     """The id Znuny titles carry for this ticket -- ROL titles use the display
     id stored in `account`, every other portal the ticket_id (same rule as the
@@ -476,6 +497,24 @@ class ZnunyCreateService:
         logger.info(message)
         self.db.log_system("INFO", "znuny_create", message)
 
+    def _customer_exists(self, client, plan: CreatePlan) -> bool:
+        """Whether Znuny has the ticket's customer user. Raises CreateBlocked
+        when its CustomerID isn't the ticket's address, or it can't be checked."""
+        account = plan.ticket["CustomerUser"]
+        try:
+            customer = self._customer_creator(client).lookup(account)
+        except Exception as e:  # login or browser failure
+            logger.warning(f"Customer user lookup failed for {account}: {e}")
+            reason = (str(e).splitlines() or [type(e).__name__])[0]
+            raise CreateBlocked(
+                f"Could not check customer user '{account}' in Znuny ({reason}). Nothing was created.")
+        if customer is None:
+            return False
+        mismatch = customer_mismatch(plan, customer)
+        if mismatch:
+            raise CreateBlocked(mismatch)
+        return True
+
     def _client(self):
         if self._znuny is None:
             from znuny_client import ZnunyClient
@@ -531,17 +570,21 @@ class ZnunyCreateService:
                     f"Znuny already has a ticket for {ticket.portal} {term}: #{numbers} "
                     f"({first.get('href')}). It has been linked; nothing was created.")
 
+            # REST can neither read nor create a customer user, so both go
+            # through the Agent UI. A login the lookup wrongly missed is refused
+            # by the add form as a duplicate, so it can't skip the address check.
             customer_created = False
+            if not self._customer_exists(client, plan):
+                self._create_customer(client, ticket, plan)
+                customer_created = True
             try:
-                try:
-                    result = client.create_ticket(plan.ticket, plan.article, plan.dynamic_fields)
-                except ZnunyCustomerNotFound:
-                    # REST can't create a customer user: do it in the Agent UI,
-                    # then retry once (the TicketCreator's _create_with_fallback).
-                    self._create_customer(client, ticket, plan)
-                    customer_created = True
-                    result = client.create_ticket(plan.ticket, plan.article, plan.dynamic_fields)
+                result = client.create_ticket(plan.ticket, plan.article, plan.dynamic_fields)
             except ZnunyCustomerNotFound:
+                if not customer_created:
+                    raise CreateBlocked(
+                        f"Customer user '{plan.ticket['CustomerUser']}' exists, but Znuny doesn't accept "
+                        "it for the ticket (it may be set to invalid). Nothing was created; check the "
+                        "customer in Znuny.")
                 raise CreateBlocked(
                     f"The customer user '{plan.ticket['CustomerUser']}' was created, but Znuny still "
                     "doesn't accept it for the ticket. Nothing else was created; check the customer "

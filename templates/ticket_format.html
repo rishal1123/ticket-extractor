@@ -175,7 +175,7 @@
                         <tr><th><label for="customerIdInput">CustomerID</label></th><td>
                             <input type="text" class="form-control form-control-sm" id="customerIdInput" maxlength="150"
                                    autocomplete="off" spellcheck="false" value="{{ plan.customer.UserCustomerID if plan.customer else '' }}">
-                            <div class="form-text">If you change it, the ticket's address changes too. It must already exist in Znuny. An existing customer user keeps its own CustomerID.</div>
+                            <div class="form-text">If you change it, the ticket's address changes too. It must already exist in Znuny. If the customer user already exists, its CustomerID in Znuny must match the ticket's address{% if plan.relocation %} (new or old){% endif %}, or nothing is created.</div>
                         </td></tr>
                         {% endif %}
                         <tr><th>Service / SLA</th><td>{{ plan.ticket.Service }} / {{ plan.ticket.SLA }}</td></tr>

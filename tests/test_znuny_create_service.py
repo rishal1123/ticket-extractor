@@ -218,10 +218,18 @@ def db_ticket(isolated_db_path):
 class FakeCustomers:
     """Stands in for ZnunyCustomerCreator (the Agent-UI browser)."""
 
-    def __init__(self, znuny=None, error=None, sticky=False):
+    def __init__(self, znuny=None, error=None, sticky=False, customer_id="BLD-01-02", lookup_error=None):
         self.znuny, self.error, self.sticky = znuny, error, sticky
+        self.customer_id, self.lookup_error = customer_id, lookup_error   # an existing customer user's
         self.calls = []
         self.also_checked = []
+
+    def lookup(self, login):
+        if self.lookup_error:
+            raise self.lookup_error
+        if self.znuny is not None and self.znuny.missing_customer:
+            return None
+        return {"login": login, "customer_id": self.customer_id}
 
     def create(self, portal, fields, also_check=None):
         self.calls.append((portal, fields))
@@ -234,7 +242,7 @@ class FakeCustomers:
 
 
 def _service(db, fake, monkeypatch, formatted=None, customers=None):
-    svc = zc.ZnunyCreateService(db, znuny=fake, customers=customers)
+    svc = zc.ZnunyCreateService(db, znuny=fake, customers=customers or FakeCustomers(fake))
     monkeypatch.setattr(svc, "_format", lambda t, r: formatted or _formatted())
     return svc
 
@@ -304,7 +312,8 @@ class TestCreate:
     def test_edited_customer_id_is_the_ticket_address(self, db_ticket, monkeypatch, missing):
         db, db_id = db_ticket
         fake = FakeZnuny(missing_customer=missing)
-        _service(db, fake, monkeypatch, customers=FakeCustomers(fake)).create(db_id, customer_id="H7-18-03")
+        _service(db, fake, monkeypatch, customers=FakeCustomers(fake, customer_id="H7-18-03")).create(
+            db_id, customer_id="H7-18-03")
         ticket, article, _ = fake.created[0]
         assert ticket["Title"].startswith("Ooredoo - New Service - H7-18-03 / Account #: 7001")
         assert article["Subject"] == ticket["Title"]
@@ -354,7 +363,55 @@ class TestCreate:
                 "ooredoo", {"UserCustomerID": customer_id, "UserLogin": "7001"}, also_check="BLD-01-02")
         assert seen == searched
 
-    def test_existing_customer_never_opens_browser(self, db_ticket, monkeypatch):
+    @pytest.mark.parametrize("in_znuny", ["BLD-01-02", "bld-01-02 "])
+    def test_existing_customer_at_ticket_address(self, db_ticket, monkeypatch, in_znuny):
+        db, db_id = db_ticket
+        fake = FakeZnuny()
+        _service(db, fake, monkeypatch, customers=FakeCustomers(fake, customer_id=in_znuny)).create(db_id)
+        assert len(fake.created) == 1
+
+    @pytest.mark.parametrize("in_znuny", ["H7-18-03", "BLD-01-021", ""])
+    def test_existing_customer_at_other_address_blocks(self, db_ticket, monkeypatch, in_znuny):
+        db, db_id = db_ticket
+        fake = FakeZnuny()
+        customers = FakeCustomers(fake, customer_id=in_znuny)
+        with pytest.raises(zc.CreateBlocked, match="must match"):
+            _service(db, fake, monkeypatch, customers=customers).create(db_id)
+        assert fake.created == [] and customers.calls == []
+        assert not db.get_ticket_by_id(db_id).in_znuny
+
+    @pytest.mark.parametrize("edit", [{"customer_id": "H7-18-03"}, {"address": "H7-18-03"}])
+    def test_edited_address_is_the_one_compared(self, db_ticket, monkeypatch, edit):
+        db, db_id = db_ticket
+        fake = FakeZnuny()
+        with pytest.raises(zc.CreateBlocked, match="'BLD-01-02'.*'H7-18-03'"):
+            _service(db, fake, monkeypatch, customers=FakeCustomers(fake)).create(db_id, **edit)
+        _service(db, fake, monkeypatch, customers=FakeCustomers(fake, customer_id="H7-18-03")).create(db_id, **edit)
+        assert len(fake.created) == 1
+
+    @pytest.mark.parametrize("in_znuny,ok", [("NEW-1", True), ("OLD-1", True), ("ELSE-1", False)])
+    def test_relocating_customer_may_be_at_old_address(self, in_znuny, ok):
+        plan = zc.CreatePlan(ticket={"CustomerUser": "7001"}, relocation=True,
+                             body="Old Address: OLD-1\nNew Address: NEW-1")
+        assert (zc.customer_mismatch(plan, {"customer_id": in_znuny}) == "") is ok
+
+    def test_failed_customer_lookup_creates_nothing(self, db_ticket, monkeypatch):
+        db, db_id = db_ticket
+        fake = FakeZnuny()
+        customers = FakeCustomers(fake, lookup_error=RuntimeError("login failed"))
+        with pytest.raises(zc.CreateBlocked, match="Could not check customer user.*login failed"):
+            _service(db, fake, monkeypatch, customers=customers).create(db_id)
+        assert fake.created == [] and customers.calls == []
+
+    def test_existing_customer_znuny_refuses(self, db_ticket, monkeypatch):
+        db, db_id = db_ticket
+        fake = FakeZnuny(create_error=ZnunyCustomerNotFound("TicketCreate.InvalidParameter", "invalid"))
+        customers = FakeCustomers(fake)
+        with pytest.raises(zc.CreateBlocked, match="may be set to invalid"):
+            _service(db, fake, monkeypatch, customers=customers).create(db_id)
+        assert customers.calls == []
+
+    def test_existing_customer_is_not_created_again(self, db_ticket, monkeypatch):
         db, db_id = db_ticket
         customers = FakeCustomers()
         result = _service(db, FakeZnuny(), monkeypatch, customers=customers).create(db_id)
