@@ -221,9 +221,11 @@ class FakeCustomers:
     def __init__(self, znuny=None, error=None, sticky=False):
         self.znuny, self.error, self.sticky = znuny, error, sticky
         self.calls = []
+        self.also_checked = []
 
-    def create(self, portal, fields):
+    def create(self, portal, fields, also_check=None):
         self.calls.append((portal, fields))
+        self.also_checked.append(also_check)
         if self.error:
             raise self.error
         if self.znuny is not None and not self.sticky:
@@ -289,6 +291,46 @@ class TestCreate:
                           "UserEmail": "7001@ooredoo.mv", "UserPhone": "7912550",
                           "UserCustomerID": "BLD-01-02"}
         assert db.get_ticket_by_id(db_id).in_znuny
+
+    def test_edited_customer_id_is_used(self, db_ticket, monkeypatch):
+        db, db_id = db_ticket
+        fake = FakeZnuny(missing_customer=True)
+        customers = FakeCustomers(fake)
+        _service(db, fake, monkeypatch, customers=customers).create(db_id, customer_id="  BLD-01-03 ")
+        assert customers.calls[0][1]["UserCustomerID"] == "BLD-01-03"
+        assert customers.also_checked == ["BLD-01-02"]   # the ticket's own address still checked
+
+    def test_blank_customer_id_creates_no_customer(self, db_ticket, monkeypatch):
+        db, db_id = db_ticket
+        fake = FakeZnuny(missing_customer=True)
+        customers = FakeCustomers(fake)
+        with pytest.raises(zc.CreateBlocked, match="No CustomerID was entered"):
+            _service(db, fake, monkeypatch, customers=customers).create(db_id, customer_id=" ")
+        assert customers.calls == [] and fake.created == []
+
+    @pytest.mark.parametrize("customer_id,searched", [
+        ("BLD-01-03", ["BLD-01-03", "BLD-01-02"]),
+        ("bld-01-02", ["bld-01-02"]),
+    ])
+    def test_conflict_check_covers_both_addresses(self, monkeypatch, customer_id, searched):
+        from services import znuny_customer_service as cs
+        seen = []
+
+        class FakeUI:
+            def __init__(self, *a): pass
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def address_conflicts(self, address, provider, own):
+                seen.append(address)
+                return [{"account": "6000", "closed": False}] if address == searched[-1] else []
+            def add_customer_user(self, fields):
+                raise AssertionError("must not create")
+
+        monkeypatch.setattr(cs, "ZnunyAgentUI", FakeUI)
+        with pytest.raises(cs.AddressConflict):
+            cs.ZnunyCustomerCreator("u", "a", "b").create(
+                "ooredoo", {"UserCustomerID": customer_id, "UserLogin": "7001"}, also_check="BLD-01-02")
+        assert seen == searched
 
     def test_existing_customer_never_opens_browser(self, db_ticket, monkeypatch):
         db, db_id = db_ticket
@@ -470,6 +512,9 @@ class TestCustomerFields:
         assert plan.customer["UserCustomerID"] == "BLD-01-02"
         no_addr = zc.build_plan(_ticket(address="-", customer_name="X"), _formatted())
         assert no_addr.customer is None and "no address" in no_addr.customer_note
+        assert no_addr.customer_id_editable
+        typed = zc.build_plan(_ticket(address="-", customer_name="X"), _formatted(), "BLD-9")
+        assert typed.customer["UserCustomerID"] == "BLD-9"
         assert no_addr.can_create   # only matters if Znuny turns out to lack the customer
 
     def test_dialog_lists_customer_values(self, client, isolated_db_path, monkeypatch):
@@ -479,6 +524,18 @@ class TestCustomerFields:
         monkeypatch.setattr("controllers.pages.format_ticket_dump", lambda *a, **k: _formatted())
         html = client.get(f"/tickets/{db_id}/format").text
         assert 'id="customerPreview"' in html and "7001@ooredoo.mv" in html
+        assert 'id="customerIdInput"' in html and 'value="BLD-01-02"' in html
+
+    def test_endpoint_passes_customer_id(self, client, isolated_db_path, monkeypatch):
+        seen = []
+        monkeypatch.setattr(zc.ZnunyCreateService, "create",
+                            lambda self, *a: seen.append(a) or {"ticket_number": "N1"})
+        headers = {"X-Admin-Password": "admin123"}
+        url = "/api/tickets/5/create-in-znuny"
+        assert client.post(url, headers=headers, json={"customer_id": "BLD-9"}).status_code == 200
+        assert client.post(url, headers=headers, json={}).status_code == 200
+        assert client.post(url, headers=headers).status_code == 200
+        assert seen == [(5, None, "BLD-9"), (5, None, None), (5, None, None)]
 
 
 class TestSignedInAdmin:

@@ -385,12 +385,18 @@ class ZnunyCustomerCreator:
         self.username = username
         self.password = password
 
-    def create(self, portal: str, fields: dict) -> str:
+    def create(self, portal: str, fields: dict, also_check: Optional[str] = None) -> str:
+        """`also_check`: the ticket's address, searched for conflicts too when
+        the admin changed the CustomerID to something else."""
         provider = PROVIDER_TITLE.get((portal or "").lower(), (portal or "").capitalize())
         with ZnunyAgentUI(self.base_url, self.username, self.password) as ui:
-            conflicts = ui.address_conflicts(fields["UserCustomerID"], provider, fields["UserLogin"])
-            if conflicts:
-                raise AddressConflict(conflicts)
+            addresses = [fields["UserCustomerID"]]
+            if (also_check or "").strip().lower() not in ("", addresses[0].lower()):
+                addresses.append(also_check)
+            for address in addresses:
+                conflicts = ui.address_conflicts(address, provider, fields["UserLogin"])
+                if conflicts:
+                    raise AddressConflict(conflicts)
             url = ui.add_customer_user(fields)
         logger.info(f"Created Znuny customer user {fields['UserLogin']} ({provider})")
         return url

@@ -138,6 +138,9 @@ class CreatePlan:
     # for the account yet; None when one can't be created (customer_note says why).
     customer: Optional[dict] = None
     customer_note: str = ""
+    # The admin may type the CustomerID (false for portals whose customer user
+    # is never created here, i.e. ROL).
+    customer_id_editable: bool = False
 
     @property
     def can_create(self) -> bool:
@@ -217,11 +220,13 @@ def split_formatted(text: str) -> tuple[str, str]:
     return title.strip(), body.strip()
 
 
-def build_plan(ticket, formatted: dict) -> CreatePlan:
+def build_plan(ticket, formatted: dict, customer_id: Optional[str] = None) -> CreatePlan:
     """Apply every rule to a ticket + its format_ticket_dump() result.
 
     Pure (no network) so the page can show the exact payload before the
     admin confirms, and the create endpoint can re-run it server-side.
+    `customer_id` is the CustomerID the admin typed in the dialog for a new
+    customer user; None means the ticket's address.
     """
     plan = CreatePlan()
     portal = (ticket.portal or "").lower()
@@ -306,7 +311,7 @@ def build_plan(ticket, formatted: dict) -> CreatePlan:
         "IsVisibleForCustomer": 0,
     }
     plan.dynamic_fields = [{"Name": ISP_TICKET_DYNAMIC_FIELD, "Value": ticket.ticket_id}]
-    _plan_customer(plan, ticket, body)
+    _plan_customer(plan, ticket, body, customer_id)
     return plan
 
 
@@ -324,13 +329,17 @@ def customer_last_name(stored: Optional[str], body: str) -> str:
     return stored or extracted
 
 
-def _plan_customer(plan: CreatePlan, ticket, body: str) -> None:
+def _plan_customer(plan: CreatePlan, ticket, body: str, customer_id: Optional[str] = None) -> None:
     """The customer user created if Znuny has none for this account. Same
     inputs the TicketCreator gets from /api/external/isp-tickets: the
-    ticket's address (the CustomerID), customer name and phone."""
+    ticket's address (the CustomerID, unless the admin typed another one),
+    customer name and phone."""
     from services.znuny_customer_service import UnsupportedProvider, customer_fields
 
-    address = (getattr(ticket, "address", None) or "").strip()
+    if customer_id is None:
+        address = (getattr(ticket, "address", None) or "").strip()
+    else:
+        address = " ".join(customer_id.split())
     name = customer_last_name(getattr(ticket, "customer_name", None), body)
     phone = (_line_value(body, ("Phone",)) or "").strip()
     try:
@@ -340,9 +349,13 @@ def _plan_customer(plan: CreatePlan, ticket, body: str) -> None:
         return
     if not fields["UserLogin"]:
         return
-    if not address or not address.strip("-– "):
-        plan.customer_note = ("The ticket has no address to use as the CustomerID, so a missing "
-                              "customer user can't be created.")
+    plan.customer_id_editable = True
+    if not address.strip("-– "):
+        plan.customer_note = (
+            "The ticket has no address to use as the CustomerID, so a missing customer user "
+            "can't be created unless you enter one."
+            if customer_id is None else
+            "No CustomerID was entered, so the customer user can't be created.")
         return
     plan.customer = fields
 
@@ -393,7 +406,10 @@ class ZnunyCreateService:
                 f"Znuny has no customer user '{account}'. "
                 + (plan.customer_note or "") + " Add the customer in Znuny first, then try again.")
         try:
-            self._customer_creator(client).create(ticket.portal, plan.customer)
+            # With an edited CustomerID, the ticket's own address is still
+            # searched for another account's tickets.
+            self._customer_creator(client).create(ticket.portal, plan.customer,
+                                                  also_check=ticket.address)
         except AddressConflict as e:
             raise CreateBlocked(
                 f"Znuny has no customer user '{account}', and it was not created: Znuny already "
@@ -423,15 +439,16 @@ class ZnunyCreateService:
                                   new_address=ticket.address, own_ticket_id=ticket.ticket_id)
 
     def plan_for(self, db_id: int, relocation: Optional[bool] = None,
-                 formatted: dict = None) -> tuple[object, CreatePlan]:
+                 formatted: dict = None, customer_id: Optional[str] = None) -> tuple[object, CreatePlan]:
         ticket = self.db.get_ticket_by_id(db_id)
         if not ticket:
             raise CreateBlocked("Ticket not found.")
         if formatted is None:
             formatted = self._format(ticket, relocation)
-        return ticket, build_plan(ticket, formatted)
+        return ticket, build_plan(ticket, formatted, customer_id)
 
-    def create(self, db_id: int, relocation: Optional[bool] = None) -> dict:
+    def create(self, db_id: int, relocation: Optional[bool] = None,
+               customer_id: Optional[str] = None) -> dict:
         """Re-runs every rule server-side, checks Znuny live for a duplicate,
         creates the ticket and links it. Raises CreateBlocked with a
         user-facing reason when anything stops it."""
@@ -442,7 +459,7 @@ class ZnunyCreateService:
             raise CreateBlocked("A create for this ticket is already in progress.")
         try:
             # Re-read inside the lock so a create that just finished is seen.
-            ticket, plan = self.plan_for(db_id, relocation)
+            ticket, plan = self.plan_for(db_id, relocation, customer_id=customer_id)
             if plan.blockers:
                 raise CreateBlocked(" ".join(plan.blockers))
 

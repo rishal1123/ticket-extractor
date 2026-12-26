@@ -177,11 +177,23 @@
                         <tr><th>First / last name</th><td>{{ plan.customer.UserFirstname }} / {{ plan.customer.UserLastname or '—' }}</td></tr>
                         <tr><th>Email</th><td>{{ plan.customer.UserEmail }}</td></tr>
                         <tr><th>Phone</th><td>{{ plan.customer.UserPhone or '—' }}</td></tr>
-                        <tr><th>CustomerID</th><td>{{ plan.customer.UserCustomerID }}</td></tr>
+                        <tr><th><label for="customerIdInput">CustomerID</label></th><td>
+                            <input type="text" class="form-control form-control-sm" id="customerIdInput" maxlength="150"
+                                   autocomplete="off" spellcheck="false" value="{{ plan.customer.UserCustomerID }}">
+                            <div class="form-text">Edit if the address isn't the right CustomerID. It must already exist in Znuny.</div>
+                        </td></tr>
                     </tbody>
                 </table>
                 {% else %}
                 <p class="small text-body-secondary mb-3">{{ plan.customer_note or 'It can’t be created automatically.' }} The ticket is then not created.</p>
+                {% if plan.customer_id_editable %}
+                <div class="mb-3">
+                    <label for="customerIdInput" class="form-label small fw-semibold">CustomerID</label>
+                    <input type="text" class="form-control form-control-sm" id="customerIdInput" maxlength="150"
+                                   autocomplete="off" spellcheck="false" value="">
+                    <div class="form-text">It must already exist in Znuny.</div>
+                </div>
+                {% endif %}
                 {% endif %}
                 {% endif %}
                 {% if plan.can_create %}
@@ -258,12 +270,16 @@
         confirmBtn.disabled = true;
         confirmBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Creating…';
         const qs = relocation === null ? '' : `?relocation=${relocation}`;
+        const customerId = document.getElementById('customerIdInput');
+        const headers = { 'Content-Type': 'application/json' };
+        if (!signedIn) headers['X-Admin-Password'] = pwd.value;
         let data = {};
         let res;
         try {
             res = await fetch(`/api/tickets/{{ db_id }}/create-in-znuny${qs}`, {
                 method: 'POST', cache: 'no-store', credentials: 'same-origin',
-                headers: signedIn ? {} : { 'X-Admin-Password': pwd.value }
+                headers,
+                body: JSON.stringify(customerId ? { customer_id: customerId.value } : {})
             });
             data = await res.json().catch(() => ({}));
         } catch (e) {

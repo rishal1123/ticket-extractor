@@ -8,7 +8,7 @@ This module provides RESTful API endpoints for:
 - Znuny integration
 """
 
-from fastapi import APIRouter, HTTPException, Query, Request, Depends, UploadFile, File, Header
+from fastapi import APIRouter, HTTPException, Query, Request, Depends, UploadFile, File, Header, Body
 from fastapi.responses import JSONResponse, StreamingResponse
 from typing import Optional, List, Dict, Any
 from datetime import datetime
@@ -532,6 +532,10 @@ async def create_ticket_in_znuny(
         default=None,
         description="Same as the format page's ?relocation=: omit to auto-decide, "
                     "true/false to force the Relocation/New Service template."),
+    customer_id: Optional[str] = Body(
+        default=None, embed=True, max_length=150,
+        description="CustomerID for the customer user, used only if Znuny has none for the "
+                    "account yet. Omit to use the ticket's address."),
     x_admin_password: str = Header(default=""),
     db: Database = Depends(get_db),
 ):
@@ -547,7 +551,8 @@ async def create_ticket_in_znuny(
     if not signed_in and x_admin_password != db.get_setting("admin_password", "admin123"):
         raise HTTPException(status_code=403, detail="Invalid admin password")
     try:
-        created = await run_in_threadpool(ZnunyCreateService(db).create, ticket_id, relocation)
+        created = await run_in_threadpool(ZnunyCreateService(db).create, ticket_id, relocation,
+                                          customer_id)
     except CreateBlocked as e:
         return JSONResponse(status_code=409, content={"success": False, "message": str(e)})
     return JSONResponse(content={"success": True, **created})
